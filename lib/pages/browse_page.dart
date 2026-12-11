@@ -480,16 +480,34 @@ Future<bool> playTracks(BuildContext context, List<DidlItem> items, int start) a
 /// allowed. Switching used to leave them out without a word, so a switch in
 /// the middle of a track from such a home simply stopped.
 Future<void> switchOutputAsking(BuildContext context, Output out) async {
-  final player = AppServices.instance.player;
+  final app = AppServices.instance;
+  final player = app.player;
   final messenger = ScaffoldMessenger.of(context);
+  var offer = RelayOffer.declined;
   try {
-    await player.switchOutput(out);
+    await player.switchOutput(out, requestRelay: () async {
+      if (!context.mounted) return null;
+      offer = await offerRelay(context, rendererId: out.id);
+      return offer == RelayOffer.allowed && context.mounted ? app.outputFor(out.id) : null;
+    });
   } on Object catch (error) {
     if (context.mounted) messenger.showSnackBar(SnackBar(content: Text('Could not switch to ${out.name}: $error')));
     return;
   }
-  var offer = RelayOffer.declined;
-  if (player.needRelay.isNotEmpty && context.mounted) {
+  if (player.pendingRenderer.value?.udn == out.id) {
+    if (context.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text('Waiting for ${out.name}. Playback stays on ${player.output.name}.')));
+    }
+    return;
+  }
+  if (player.output.id != out.id) {
+    if (offer == RelayOffer.unavailable && context.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text('This device has no address on a network that ${out.name} can reach.')));
+    }
+    return;
+  }
+  if (offer == RelayOffer.allowed) warnIfPlayerCannotReachUs(messenger);
+  if (offer != RelayOffer.allowed && player.needRelay.isNotEmpty && context.mounted) {
     offer = await offerRelay(context);
     if (offer == RelayOffer.allowed) {
       try {

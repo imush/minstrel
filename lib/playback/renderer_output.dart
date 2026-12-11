@@ -56,9 +56,17 @@ class RendererOutput implements Output {
 
   QueueRepeat _repeat = QueueRepeat.off;
 
+  WiiMHandoff? _pendingHandoff;
+  WiiMHandoff? get pendingHandoff => _pendingHandoff;
+
   void Function(List<QueueEntry>, int)? onOrderChanged;
 
   bool get nativeShuffle => _session is RendererHeldQueue && (_session as RendererHeldQueue).supportsShuffle;
+
+  /// Confirms this WiiM is responding without attaching to its current input.
+  Future<void> probe() async {
+    await renderer.transport!.transportState();
+  }
 
   /// Probe before deciding whether to randomise an album on the phone.
   Future<bool> prepareNativeShuffle() async {
@@ -118,46 +126,78 @@ class RendererOutput implements Output {
 
   @override
   Future<void> load(List<QueueEntry> entries, int index,
-      {Duration position = Duration.zero, bool play = true, bool shuffle = false}) async {
+      {Duration position = Duration.zero, bool play = true, bool shuffle = false, Duration Function()? handoffPosition}) async {
+    _pendingHandoff = null;
     final s = await _ensureSession();
-    if (s is RendererHeldQueue && s.nativeShuffle) {
-      await s.playQueue(entries, startIndex: index, shuffle: shuffle);
-    } else {
-      await s.playQueue(entries, startIndex: index);
+    try {
+      if (s is RendererHeldQueue) {
+        await s.playQueue(entries, startIndex: index, shuffle: s.nativeShuffle ? shuffle : null,
+            onPlayRequested: handoffPosition == null ? null : (handoff) {
+              handoffPosition();
+              _pendingHandoff = handoff;
+            });
+      } else {
+        await s.playQueue(entries, startIndex: index);
+      }
+    } on UpnpActionException catch (error) {
+      if (error.action == 'PlayQueueWithIndex' && error.code != null) _pendingHandoff = null;
+      rethrow;
     }
-    if (position > Duration.zero) await _seekOncePlaying(s, position);
+    if (position > Duration.zero || handoffPosition != null) {
+      await _seekOncePlaying(s, entries[index], position, handoffPosition);
+    }
     if (!play) await s.pause();
   }
 
   /// Renderers such as the CXNv2 refuse Seek until the track has started,
   /// so a queue moved over mid-track would start from the beginning.
-  static Future<void> _seekOncePlaying(RendererQueue s, Duration position) async {
+  Future<void> _seekOncePlaying(RendererQueue s, QueueEntry entry, Duration position, Duration Function()? handoffPosition) async {
+    bool playing(RendererStatus status) => handoffPosition == null
+        ? status.state == TransportState.playing
+        : s is RendererHeldQueue && s.isPlaying(entry);
     try {
-      if (s.current.state != TransportState.playing) {
-        await s.status
-            .firstWhere((st) => st.state == TransportState.playing)
-            .timeout(const Duration(seconds: 10));
+      if (!playing(s.current)) {
+        await s.status.firstWhere(playing).timeout(const Duration(seconds: 10));
       }
-      await s.seek(position);
+      final target = handoffPosition?.call() ?? position;
+      if (target > Duration.zero) await s.seek(target);
     } on TimeoutException {
-      // Never started; nothing to seek in.
+      if (handoffPosition != null) rethrow;
     } on StateError {
-      // Disposed while waiting.
-    } on UpnpActionException {
-      // Can't seek this track; it plays from the start.
+      if (handoffPosition != null) rethrow;
+    } on UpnpActionException catch (error) {
+      if (handoffPosition != null) {
+        final handoff = _pendingHandoff;
+        if (handoff != null && error.code != null) {
+          await stopHandoff(handoff);
+          _pendingHandoff = null;
+        }
+        rethrow;
+      }
     }
   }
 
   @override
-  Future<List<QueueEntry>?> attach(List<QueueEntry> saved, {bool shuffle = false, bool? includeStopped}) async {
+  Future<List<QueueEntry>?> attach(List<QueueEntry> saved, {bool shuffle = false, bool? includeStopped}) =>
+      _attach(saved, shuffle: shuffle, includeStopped: includeStopped);
+
+  /// Confirms a possibly accepted Play using only the live native queue and transport.
+  Future<List<QueueEntry>?> confirmHandoff(WiiMHandoff handoff, {bool shuffle = false}) {
+    if (renderer.strategy != QueueStrategy.wiim) return Future.value(null);
+    return _attach(const [], shuffle: shuffle, handoff: handoff);
+  }
+
+  Future<List<QueueEntry>?> _attach(List<QueueEntry> saved,
+      {required bool shuffle, bool? includeStopped, WiiMHandoff? handoff}) async {
+    final nativeProbe = includeStopped != null || renderer.strategy == QueueStrategy.wiim;
     final s = await _ensureSession();
     // A selection probe must not adopt a plain AVTransport fallback:
     // attaching to that strategy can write its next track.
-    if (includeStopped != null && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) {
+    if (nativeProbe && (s is! RendererHeldQueue || renderer.strategy != QueueStrategy.wiim)) {
       return null;
     }
     final attached = s is RendererHeldQueue
-        ? await s.attach(saved, shuffle: shuffle, includeStopped: includeStopped)
+        ? await s.attach(saved, shuffle: shuffle, includeStopped: includeStopped, handoff: handoff)
         : await s.attach(saved);
     if (!attached) return null;
     _onStatus(s.current);
@@ -293,5 +333,16 @@ class RendererOutput implements Output {
     await _session?.dispose();
     connectionLost.dispose();
     await _states.close();
+  }
+}
+
+extension RendererHandoffCleanup on RendererOutput {
+  /// Stops an abandoned transfer only while its occurrence still owns playback.
+  Future<void> stopHandoff(WiiMHandoff handoff, {bool Function()? allowed}) async {
+    try {
+      if (await confirmHandoff(handoff) != null && (allowed?.call() ?? true)) await stop();
+    } on Object {
+      // The device or source may have gone away during cleanup.
+    }
   }
 }

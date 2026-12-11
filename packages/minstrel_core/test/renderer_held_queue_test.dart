@@ -524,6 +524,15 @@ void main() {
   });
 
   group('WiiM PlayQueue', () {
+    const reads = ['BrowseQueue', 'GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo', 'GetQueueLoopMode'];
+    const transportStates = {
+      'STOPPED': TransportState.stopped,
+      'PAUSED_PLAYBACK': TransportState.paused,
+      'NO_MEDIA_PRESENT': TransportState.noMediaPresent,
+      'VENDOR_STATUS': TransportState.unknown,
+      'TRANSITIONING': TransportState.transitioning,
+      'PLAYING': TransportState.playing,
+    };
     final droppedRequests = <String>[];
     const service = 'urn:schemas-wiimu-com:service:PlayQueue:1';
     const actions = ['CreateQueue', 'BrowseQueue', 'GetQueueIndex', 'PlayQueueWithIndex', 'SetQueueLoopMode', 'GetQueueLoopMode',
@@ -531,7 +540,7 @@ void main() {
     late FakeList list;
     late MediaRenderer renderer;
     late String context;
-    late bool incomplete, missing, mismatch, legacy, offline;
+    late bool incomplete, missing, mismatch, legacy, offline, losePlayReply;
     late int mode;
     late List<int> original;
     final tracksById = <int, XmlElement>{};
@@ -540,13 +549,14 @@ void main() {
       droppedRequests.clear();
       list = FakeList();
       context = '';
-      incomplete = missing = mismatch = legacy = offline = false;
+      incomplete = missing = mismatch = legacy = offline = losePlayReply = false;
       mode = 4;
       original = [];
       tracksById.clear();
       final client = MockClient((req) async {
         if (offline) throw TimeoutException('WiiM did not answer');
         if (req.method == 'GET') {
+          expect(req.url, svc(service).scpdUrl);
           if (missing) return http.Response('', 404);
           final names = incomplete ? actions.skip(1) : actions.where((a) => !legacy || a != 'GetQueueLoopMode');
           final xml = names.map((name) => '<action><name>$name</name></action>').join();
@@ -602,6 +612,7 @@ void main() {
             expect(arg('QueueName'), 'CurrentQueue');
             list.current = list.ids[int.parse(arg('Index')) - 1];
             list.state = 'Playing';
+            if (losePlayReply) throw http.ClientException('Lost playback acknowledgement', req.url);
           case 'GetQueueIndex':
             expect(arg('QueueName'), 'CurrentQueue');
             out = '<CurrentIndex>${list.ids.indexOf(list.current) + 1}</CurrentIndex><TrackNums>${list.ids.length}</TrackNums>';
@@ -684,6 +695,55 @@ void main() {
       droppedRequests.add('PlayQueueWithIndex');
       await expectLater(q.skipTo(0), throwsA(isA<http.ClientException>()));
       expect(list.calls, ['PlayQueueWithIndex']);
+    });
+
+    test('only a fully uploaded queue and the requested playing occurrence confirm a lost Play', () async {
+      final album = List.generate(40, (i) => entry(i % 3 + 1));
+      final q = await connect() as RendererHeldQueue;
+      WiiMHandoff? handoff;
+      Future<void> start() => q.playQueue(album, startIndex: 34, onPlayRequested: (value) => handoff = value);
+      for (final action in ['CreateQueue', 'SetQueueLoopMode', 'AppendTracksInQueueEx']) {
+        droppedRequests.add(action);
+        await expectLater(start(), throwsA(isA<http.ClientException>()));
+        expect(handoff, isNull, reason: action);
+      }
+      await expectLater(q.playQueue(album, onPlayRequested: (_) => throw StateError('Phone playback changed')), throwsStateError);
+      expect(list.calls, isNot(contains('PlayQueueWithIndex')), reason: 'cancelled after upload and before Play');
+
+      losePlayReply = true;
+      await expectLater(start(), throwsA(isA<http.ClientException>()));
+      expect(list.calls.where((name) => name == 'PlayQueueWithIndex'), hasLength(1));
+      final target = list.current;
+      // Another controller enables native shuffle while the phone reconnects.
+      mode = 3;
+      list.ids.setAll(0, list.ids.reversed.toList());
+      final again = await connect() as RendererHeldQueue;
+      list.calls.clear();
+      Future<bool> confirm() => again.attach([], handoff: handoff!);
+      list.current = 0;
+      list.uris[0] = list.uris[target]!;
+      expect(await confirm(), isFalse, reason: 'matching URI without an indexed occurrence');
+      list.current = list.ids.firstWhere((id) => id != target && list.uris[id] == list.uris[target]);
+      expect(await confirm(), isFalse, reason: 'same URI, different occurrence');
+      list.current = target;
+      list.state = 'TRANSITIONING';
+      expect(await confirm(), isFalse);
+      list.state = 'Playing';
+      list.uris[target] = 'https://radio.example/live';
+      expect(await confirm(), isFalse, reason: 'external input');
+      list.uris[target] = album[34].resource.uri.toString();
+      mismatch = true;
+      expect(await confirm(), isFalse, reason: 'another queue entry changed');
+      mismatch = false;
+      final metadata = tracksById[target]!.getElement('Metadata')!;
+      final originalMetadata = metadata.innerText;
+      metadata.innerText = originalMetadata.replaceFirst('id="2"', 'id="other"');
+      expect(await confirm(), isFalse, reason: 'replacement DIDL item at the same occurrence and URI');
+      metadata.innerText = originalMetadata;
+      expect(await confirm(), isTrue);
+      expect(again.queue, album.reversed);
+      expect(again.queue[again.index], same(album[34]));
+      expect(list.calls, everyElement(isIn(reads)));
     });
 
     test('loads the entire album with DIDL and starts at the requested duplicate', () async {
@@ -849,11 +909,17 @@ void main() {
       expect(list.calls, isNot(contains('SetAVTransportURI')));
     });
 
-    test('attach follows the complete device queue and its playing duplicate with or without a matching snapshot', () async {
+    test('attach follows a named WiiM album and its playing duplicate with or without a matching snapshot', () async {
       final saved = [entry(1), entry(2), entry(1)];
       final queue = await connect();
       expect(await queue.attach(saved), isFalse, reason: 'no current queue on the device');
       await queue.playQueue(saved);
+      context = context.replaceFirst('<ListName>CurrentQueue</ListName>', '<ListName>The Sound of the Eighth Season</ListName>')
+          .replaceFirst('<SourceName>Local</SourceName>', '<SourceName>UPnPServer</SourceName>');
+      for (final (i, id) in list.ids.indexed) {
+        tracksById[id]!.getElement('Id')!.innerText = '${27535 + i}';
+        tracksById[id]!.getElement('Source')!.innerText = 'UPnPServer';
+      }
       list.current = list.ids.last;
       list.calls.clear();
       final again = await connect();
@@ -871,10 +937,33 @@ void main() {
       expect(await again.attach(saved), isTrue);
       expect(again.index, 2);
       expect(again.queue, saved);
-      expect(list.calls, everyElement(isIn(['BrowseQueue', 'GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo', 'GetQueueLoopMode'])));
+      expect(list.calls, everyElement(isIn(reads)));
       await again.setRepeat(QueueRepeat.all);
       expect(list.calls.last, 'SetQueueLoopMode');
       expect(list.repeat, isTrue);
+    });
+
+    test('a provider-owned queue or track cannot be adopted even with matching playback and URI', () async {
+      final saved = [entry(1), entry(2)];
+      final q = await connect() as RendererHeldQueue;
+      late WiiMHandoff handoff;
+      await q.playQueue(saved, onPlayRequested: (value) => handoff = value);
+      final named = context.replaceFirst('<ListName>CurrentQueue</ListName>', '<ListName>Album</ListName>');
+      final source = tracksById[list.current]!.getElement('Source')!;
+      final again = await connect() as RendererHeldQueue;
+      for (final (queueSource, trackSource, available) in [
+        ('TIDAL', 'OnlineMusic', false),
+        ('Local', 'Tidal', false),
+        ('DLNA', 'UPnP', true),
+        ('', '', true),
+      ]) {
+        context = named.replaceFirst('<SourceName>Local</SourceName>', '<SourceName>$queueSource</SourceName>');
+        source.innerText = trackSource;
+        list.calls.clear();
+        expect(await again.attach(saved), available);
+        expect(await again.attach(saved, handoff: handoff), available);
+        expect(list.calls, available ? everyElement(isIn(reads)) : ['BrowseQueue', 'BrowseQueue']);
+      }
     });
 
     test('the WiiM can change one duplicate title while keeping the same list of URLs', () async {
@@ -900,25 +989,51 @@ void main() {
       expect(current.serverUdn, 'uuid:library');
     });
 
-    test('manual selection respects inactive queues and other sources', () async {
+    test('selecting or reconnecting to a WiiM reads its queue without switching inputs', () async {
       final q = await connect() as RendererHeldQueue;
       expect(await q.attach([], includeStopped: true), isFalse);
       list.state = 'Playing'; // Another input, with no CurrentQueue at all.
-      await expectLater(q.attach([], includeStopped: false), throwsStateError);
+      expect(await q.attach([]), isFalse);
+      context = '<PlayList><ListName>CurrentQueue</ListName><Tracks/></PlayList>';
+      expect(await q.attach([], includeStopped: true), isFalse);
+      expect(list.calls, everyElement(isIn(reads)));
 
-      await q.playQueue([entry(1), entry(2)], startIndex: 1);
+      late WiiMHandoff handoff;
+      await q.playQueue([entry(1), entry(2)], startIndex: 1, onPlayRequested: (value) => handoff = value);
       final again = await connect() as RendererHeldQueue;
       list.calls.clear();
+      expect(transportStates.values.toSet(), TransportState.values.toSet());
+      for (final state in transportStates.entries) {
+        list.state = state.key;
+        expect(await renderer.transport!.transportState(), state.value, reason: state.key);
+        final available = state.value != TransportState.unknown && state.value != TransportState.noMediaPresent;
+        expect(await again.attach([], includeStopped: true), available, reason: state.key);
+        if (available) expect(again.current.state, state.value);
+        expect(await again.attach([], handoff: handoff), state.value == TransportState.playing, reason: state.key);
+      }
       list.state = 'Stopped';
       list.uris[list.current] = '';
+      expect(await again.attach([], handoff: handoff), isFalse);
       expect(await again.attach([], includeStopped: false), isFalse);
       expect(await again.attach([], includeStopped: true), isTrue);
+      expect(await again.attach([]), isTrue);
       expect(again.index, 1);
       expect(again.current.state, TransportState.stopped);
-      list.state = 'Paused';
-      list.uris[list.current] = 'http://other/source';
-      await expectLater(again.attach([], includeStopped: false), throwsStateError);
-      expect(list.calls, everyElement(isIn(['BrowseQueue', 'GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo', 'GetQueueLoopMode'])));
+      // CurrentQueue is still populated while AVTransport reports another source.
+      for (final (source, state, uri) in [
+        ('HDMI', 'Playing', ''),
+        ('Wi-Fi radio', 'Playing', 'https://radio.example/live'),
+        ('Optical', 'Paused', ''),
+        ('Changing inputs', 'TRANSITIONING', ''),
+        ('Unknown input', 'UNKNOWN', 'http://other/source'),
+      ]) {
+        list.state = state;
+        list.uris[list.current] = uri;
+        for (final includeStopped in [null, false, true]) {
+          expect(await again.attach([], includeStopped: includeStopped), isFalse, reason: source);
+        }
+      }
+      expect(list.calls, everyElement(isIn(reads)));
     });
 
     test('an alternate audio resource in the indexed track identifies the current DIDL occurrence', () async {
@@ -937,17 +1052,35 @@ void main() {
       expect(again.queue[again.index].item.refId, 'original-2');
     });
 
-    test('an unanswered poll signals loss and the next answer restores the live index', () async {
-      final q = await connect(pollInterval: const Duration(milliseconds: 10));
-      await q.playQueue([entry(1), entry(2)]);
-      final lost = q.status.firstWhere((s) => s.connectionLost);
+    test('polling confirms the playing occurrence, loses confirmation offline, and follows the next duplicate', () async {
+      final q = await connect(pollInterval: const Duration(milliseconds: 10)) as RendererHeldQueue;
+      final album = [entry(1), entry(1)];
+      await q.playQueue(album);
+      expect(q.isPlaying(album.first), isFalse, reason: 'PlayQueueWithIndex was only acknowledged');
       list.calls.clear();
+      for (final uri in ['https://radio.example/live', '']) {
+        list.uris[list.current] = uri;
+        final external = await q.status.first;
+        expect(external.state, TransportState.playing);
+        expect(external.index, 0);
+        expect(external.detached, isFalse);
+        expect(q.isPlaying(album.first), isFalse, reason: 'the retained index alone cannot identify the input');
+      }
+
+      list.uris[list.current] = album.first.resource.uri.toString();
+      await q.status.first;
+      expect(q.isPlaying(album.first), isTrue);
+      expect(q.isPlaying(album.last), isFalse);
+      final lost = q.status.firstWhere((s) => s.connectionLost);
       offline = true;
       expect((await lost).detached, isFalse);
+      expect(q.isPlaying(album.first), isFalse);
       final recovered = q.status.firstWhere((s) => !s.connectionLost);
       list.finishTrack();
       offline = false;
       expect((await recovered).index, 1);
+      expect(q.isPlaying(album.last), isTrue);
+      expect(q.isPlaying(album.first), isFalse);
       expect(list.calls, everyElement(isIn(['GetQueueIndex', 'GetTransportInfo', 'GetPositionInfo'])));
     });
   });

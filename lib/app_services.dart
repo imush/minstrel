@@ -423,6 +423,8 @@ class AppServices with AppPreferences {
         outputId: snap.outputId,
         index: snap.index,
         position: snap.position,
+        awaitingPlay: snap.awaitingPlay,
+        unshuffled: snap.unshuffled,
         entries: [
           for (final e in snap.entries) QueueEntry(e.item, e.resource.withUri(homes.proxy.rehome(e.resource.uri))),
         ],

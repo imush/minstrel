@@ -43,10 +43,10 @@ class _ConnectionLossDialogState extends State<ConnectionLossDialog> {
       builder: (context) => PopScope(
         canPop: false,
         child: AlertDialog(
-          title: const Text('Connection lost'),
-          content: Text('Minstrel will keep trying to reconnect to $name.'),
+          title: Text('Connecting to $name'),
+          content: const Text('Minstrel will keep trying until you cancel.'),
           actions: [
-            TextButton(onPressed: widget.disconnect, child: const Text('Disconnect')),
+            TextButton(onPressed: widget.disconnect, child: const Text('Cancel')),
           ],
         ),
       ),

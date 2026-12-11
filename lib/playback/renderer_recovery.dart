@@ -15,13 +15,13 @@ class RendererRecovery {
   final MinstrelAudioHandler player;
   final notice = ValueNotifier<String?>(null);
   RendererOutput? _selected;
-  RendererOutput? _missing;
   Timer? _retry;
   Timer? _warn;
 
   void start() {
     registry.changes.listen((_) => _check());
     player.outputListenable.addListener(_select);
+    player.pendingRenderer.addListener(_select);
     _select();
   }
 
@@ -35,63 +35,73 @@ class RendererRecovery {
   }
 
   void _check() {
+    final pending = player.pendingRenderer.value;
+    if (pending != null) {
+      _schedule(pending);
+      return;
+    }
     final out = _selected;
     if (out == null) return;
     if (registry.renderer(out.id) != null && !out.connectionLost.value) {
-      if (identical(_missing, out) && out.renderer.strategy != QueueStrategy.wiim) _reset();
+      if (_retry != null && out.renderer.strategy != QueueStrategy.wiim) _reset();
       return;
     }
-    _schedule(out);
+    _schedule(out.renderer);
   }
 
   /// iPadOS may have suspended polling entirely while the WiiM advanced or
   /// another controller edited its queue. Read the device again on return.
   void resumed() {
     final out = _selected;
-    if (out == null || _missing != null || out.renderer.strategy != QueueStrategy.wiim || out.state.index < 0) return;
+    if (out == null || _retry != null || out.renderer.strategy != QueueStrategy.wiim || out.state.index < 0) return;
     final found = registry.renderer(out.id);
     if (found != null) unawaited(player.adopt(RendererOutput(found)));
   }
 
-  void _schedule(RendererOutput out) {
-    if (_missing != null) return;
-    _missing = out;
-    if (out.renderer.strategy == QueueStrategy.wiim) {
-      _warn = Timer(const Duration(seconds: 30), () => notice.value = out.name);
+  void _schedule(MediaRenderer out) {
+    if (_retry != null) return;
+    if (out.strategy == QueueStrategy.wiim) {
+      _warn = Timer(const Duration(seconds: 8), () => notice.value = out.name);
     }
     _retry = Timer(const Duration(seconds: 4), () => _recover(out));
   }
 
-  Future<void> _recover(RendererOutput out) async {
-    if (!identical(_missing, out)) return;
-    if (out.renderer.strategy != QueueStrategy.wiim) {
-      if (registry.renderer(out.id) == null) await disconnect();
-      if (identical(_missing, out)) _reset();
+  Future<void> _recover(MediaRenderer out) async {
+    final retry = _retry;
+    if (out.strategy != QueueStrategy.wiim) {
+      if (registry.renderer(out.udn) == null) await disconnect();
+      if (_retry == retry) _reset();
       return;
     }
-    try {
-      var found = registry.renderer(out.id);
-      if (found == null) {
-        await registry.refresh();
-        found = registry.renderer(out.id);
+    if (!player.connectingRenderer) {
+      try {
+        var found = registry.renderer(out.udn);
+        if (found == null) {
+          await registry.refresh();
+          found = registry.renderer(out.udn);
+        }
+        if (_retry != retry) return;
+        if (found != null && await player.adopt(RendererOutput(found))) {
+          if (_retry == retry) _reset();
+          return;
+        }
+        // Discovery may still list the old address after a network change.
+        if (found != null && _retry == retry) await registry.refresh();
+      } on Exception {
+        // Network discovery can also fail while the interface is coming back.
       }
-      if (!identical(_missing, out)) return;
-      if (found != null && await player.adopt(RendererOutput(found))) {
-        if (identical(_missing, out)) _reset();
-        return;
-      }
-      // Discovery may still list the old address after a network change.
-      if (found != null && identical(_missing, out)) await registry.refresh();
-    } on Exception {
-      // Network discovery can also fail while the interface is coming back.
     }
-    if (identical(_missing, out)) {
+    if (_retry == retry) {
       _retry = Timer(const Duration(seconds: 5), () => _recover(out));
     }
   }
 
   Future<void> disconnect() async {
-    if (_missing == null) return;
+    if (_retry == null) return;
+    if (player.pendingRenderer.value != null) {
+      await player.switchOutput(player.output);
+      return;
+    }
     _selected?.connectionLost.removeListener(_check);
     _selected = null;
     _reset();
@@ -100,8 +110,8 @@ class RendererRecovery {
 
   void _reset() {
     _retry?.cancel();
+    _retry = null;
     _warn?.cancel();
-    _missing = null;
     notice.value = null;
   }
 }

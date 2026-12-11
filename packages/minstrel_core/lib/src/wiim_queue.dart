@@ -58,7 +58,7 @@ class WiimQueueBackend implements BatchPlaylistBackend {
   }
 
   @override
-  Future<List<int>> load(List<QueueEntry> entries, int startIndex) async {
+  Future<List<int>> load(List<QueueEntry> entries, int startIndex, {void Function(WiiMHandoff)? onPlayRequested}) async {
     RangeError.checkValidIndex(startIndex, entries);
     _started = false;
     _tracks.clear();
@@ -90,6 +90,7 @@ class WiimQueueBackend implements BatchPlaylistBackend {
       throw const FormatException('WiiM did not return the complete queue in order');
     }
     _remember(list);
+    onPlayRequested?.call(WiiMHandoff({for (final (i, track) in list.indexed) track.id: entries[i]}, list[startIndex].id));
     await start(_tracks[startIndex].id);
     return [for (final track in _tracks) track.id];
   }
@@ -100,11 +101,14 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     if (xml.trim().isEmpty) return [];
     final root = XmlDocument.parse(xml).rootElement;
     final tracks = root.child('Tracks');
-    if (root.name.local != 'PlayList' || root.childText('ListName') != _name || tracks == null) {
+    // BrowseQueue addresses CurrentQueue, but its ListName can be the playing album title.
+    if (root.name.local != 'PlayList' || root.childText('ListName') == null || tracks == null) {
       throw const FormatException('Invalid WiiM queue');
     }
+    if (!_isLibrarySource(root.child('ListInfo')?.childText('SourceName'))) return [];
     final result = <PlaylistEntry>[];
     for (final child in tracks.childElements) {
+      if (!_isLibrarySource(child.childText('Source'))) return [];
       final uri = Uri.tryParse(child.childText('URL') ?? '');
       if (child.name.local != 'Track${result.length + 1}' || uri == null || !uri.hasScheme) {
         throw const FormatException('Invalid WiiM queue entry');
@@ -114,6 +118,11 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     }
     return result;
   }
+
+  // Provider-owned queues can expose matching stream URLs that aren't transferable.
+  // Legacy lists without a source still go through the transport and URI checks.
+  static bool _isLibrarySource(String? source) =>
+      source == null || const {'local', 'onlinemusic', 'upnpserver', 'upnp', 'dlna'}.contains(source.toLowerCase());
 
   // Older queues can have missing or repeated Ids. Keep them addressable
   // by position, but never guess which duplicate moved during a shuffle.
@@ -237,9 +246,8 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     final requested = _loopMode;
     await readMode();
     if (requested != _loopMode) throw const FormatException('WiiM loop mode changed');
-    final expected = {for (final t in _tracks) t.id: normaliseUri(t.uri.toString())};
     final list = await _browse();
-    if (list.length != _tracks.length || list.any((t) => expected.remove(t.id) != normaliseUri(t.uri.toString()))) {
+    if (!samePlaylist(list, {for (final t in _tracks) t.id: t.uri})) {
       throw const FormatException('WiiM returned a different queue');
     }
     final index = await _queueIndex();
@@ -281,11 +289,13 @@ class WiimQueueBackend implements BatchPlaylistBackend {
     final uri = pos.trackUri;
     // WiiM may retain the old queue while another input is playing.
     final track = index < 0 ? null : _tracks[index];
-    final matches = track != null && (uri == null || uri.isEmpty
-        ? _started || state == TransportState.stopped || _hasAudioResource(pos.trackMetadata, track.uri.toString())
+    final noUri = uri == null || uri.isEmpty;
+    final confirmed = track != null && (noUri
+        ? _hasAudioResource(pos.trackMetadata, track.uri.toString())
         : normaliseUri(uri) == normaliseUri(track.uri.toString()) || _hasAudioResource(track.metadata, uri));
+    final matches = confirmed || (track != null && noUri && (_started || state == TransportState.stopped));
     return PlaylistPoll(state, pos.position ?? Duration.zero, pos.duration,
-        currentId: matches ? _tracks[index].id : -1, currentUri: uri);
+        currentId: matches ? _tracks[index].id : -1, currentUri: uri, trackConfirmed: confirmed);
   }
 
   // An external queue can retain all formats offered by the server.

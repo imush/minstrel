@@ -26,11 +26,11 @@ enum RelayOffer {
 /// lives at home. Asking when a player is merely chosen would be asking for
 /// permission that most of the time isn't used, which teaches people to
 /// agree without reading.
-Future<RelayOffer> offerRelay(BuildContext context) async {
+Future<RelayOffer> offerRelay(BuildContext context, {String? rendererId}) async {
   final app = AppServices.instance;
-  final name = app.player.output.name;
-  final renderer = app.registry.renderer(app.player.output.id);
+  final renderer = app.registry.renderer(rendererId ?? app.player.output.id);
   if (renderer == null) return RelayOffer.declined;
+  final name = renderer.name;
   final agreed = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
