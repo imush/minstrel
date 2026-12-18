@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:minstrel/app_services.dart';
 import 'package:minstrel/cache/cache_store.dart';
+import 'package:minstrel/homes.dart';
 import 'package:minstrel/pages/browse_page.dart';
 import 'package:minstrel/pages/search_page.dart';
 import 'package:minstrel/widgets/cover_art.dart';
@@ -48,10 +49,10 @@ class _Directory extends ContentDirectory {
   String? readingFolder;
   Completer<void>? appending;
 
-  _Directory({String host = '192.168.1.42'})
+  _Directory({String host = '192.168.1.42', UpnpService? service})
       : super(
           SoapClient(MockClient((req) async => throw StateError('Unexpected HTTP request: ${req.url}'))),
-          UpnpService(serviceType: 'ContentDirectory', serviceId: 'cd',
+          service ?? UpnpService(serviceType: 'ContentDirectory', serviceId: 'cd',
               controlUrl: Uri.http(host, '/control'), eventSubUrl: Uri.http(host, '/events'),
               scpdUrl: Uri.http(host, '/scpd')),
         );
@@ -196,7 +197,22 @@ class _Registry extends Fake implements DeviceRegistry {
   MediaServer? server(String udn) => udn == source.udn ? source : null;
 }
 
+class _Proxy extends HomeProxy {
+  bool write = false;
+  @override
+  int get port => HomeProxy.preferredPort;
+  @override
+  bool canWrite(String id) => id == 'home' && write;
+}
+
+class _Homes extends Fake with ChangeNotifier implements Homes {
+  @override
+  final _Proxy proxy = _Proxy();
+}
+
 class _Services extends Fake with AppPreferences implements AppServices {
+  @override
+  final _Homes homes = _Homes();
   @override
   final cache = CacheStore(Directory.systemTemp)..enabled = false;
   @override
@@ -236,7 +252,9 @@ void main() {
 
   Future<MediaServer> discoverHomeServer({required bool subsonic, required List<String> calls,
       String control = 'ctl/cds', String scpd = 'cds.xml'}) async {
-    final location = Uri.parse('http://127.0.0.1:47380/h/home/u/127.0.0.1:7445/d/music/description.xml');
+    final path = subsonic ? '127.0.0.1:7445/d/music' : '192.168.1.42:49152';
+    final location = Uri.parse('${app.homes.proxy.base('home')}/u/$path/description.xml');
+    final playlistId = subsonic ? 'playlist/mix' : 'Private/mix';
     final discovery = DeviceRegistry(MockClient((request) async {
       if (request.method == 'GET' && request.url == location) {
         final services = '<serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>'
@@ -251,18 +269,27 @@ void main() {
       final action = request.headers['soapaction']?.split('#').last.replaceAll('"', '') ?? request.method;
       calls.add(action);
       expect(request.url, location.resolve('ctl/cds'));
-      expect(request.body, contains('<ObjectID>playlist/mix</ObjectID>'));
+      expect(request.body, contains('<ObjectID>$playlistId</ObjectID>'));
       if (action == ContentDirectory.renamePlaylistAction || action == ContentDirectory.deletePlaylistAction) {
         return http.Response('<Envelope><${action}Response/></Envelope>', 200);
       }
       if (action != 'Browse') throw StateError('Unexpected $action');
-      final children = wrapDidlLite(directory._contents('playlist/mix'));
+      final children = wrapDidlLite(directory._contents(playlistId));
       return http.Response('<Envelope><BrowseResponse><Result><![CDATA[$children]]></Result>'
           '<TotalMatches>${directory.entries.length}</TotalMatches></BrowseResponse></Envelope>', 200);
     }));
     addTearDown(discovery.dispose);
     expect(await discovery.setHomeServers('home', 'Music room', [location]), isEmpty);
     return discovery.homeServers('home').single;
+  }
+
+  Future<void> usePairedGerbera() async {
+    final target = await discoverHomeServer(subsonic: false, calls: []);
+    app.homes.proxy.write = true;
+    directory = _Directory(service: target.contentDirectory.service);
+    server = MediaServer(target.device, directory, homeId: target.homeId, via: target.via);
+    registry.source = server;
+    track = sourceTrack(server);
   }
 
   setUpAll(() async {
@@ -273,6 +300,7 @@ void main() {
   });
   setUp(() async {
     await app.prefs.clear();
+    app.homes.proxy.write = false;
     await app.serverPlaylists.setEnabled(true);
     directory = _Directory();
     server = makeServer(gerbera: true);
@@ -325,7 +353,7 @@ void main() {
   }
 
   Future<void> nameNewFolder(WidgetTester tester, String title) async {
-    await tap(tester, 'New folder');
+    await tap(tester, 'New folder', tooltip: find.byTooltip('New folder').evaluate().isNotEmpty);
     expect(find.text('Folder name'), findsOneWidget);
     await tester.enterText(find.widgetWithText(TextField, 'Folder name'), title);
     await tester.pump();
@@ -765,25 +793,28 @@ void main() {
     expect(directory.entries, ['104']);
   });
 
-  testWidgets('a native save moves and removes occurrences together, including the final entry', (tester) async {
-    directory.actions.add(ContentDirectory.updatePlaylistAction);
-    await edit(tester);
-    await removeTracks(tester, ['103']);
-    expect(find.text('Same recording'), findsOneWidget);
-    await moveToIndex(tester, 2, 0);
-    expect(directory.writes, isEmpty);
-    await tap(tester, 'Save');
-    expect(directory.writes, [('Private/mix', '101,102,103,104', '104,101,102')]);
+  for (final paired in [false, true]) {
+    testWidgets('a native save moves and removes occurrences including the last one (paired: $paired)', (tester) async {
+      if (paired) await usePairedGerbera();
+      directory.actions.add(ContentDirectory.updatePlaylistAction);
+      await edit(tester);
+      await removeTracks(tester, ['103']);
+      expect(find.text('Same recording'), findsOneWidget);
+      await moveToIndex(tester, 2, 0);
+      expect(directory.writes, isEmpty);
+      await tap(tester, 'Save');
+      expect(directory.writes, [('Private/mix', '101,102,103,104', '104,101,102')]);
 
-    await tap(tester, 'Open');
-    await tap(tester, 'Edit playlist');
-    await removeTracks(tester, directory.entries);
-    expect(find.text('Empty playlist'), findsOneWidget);
-    expect(directory.writes, hasLength(1));
-    await tap(tester, 'Save');
-    expect(directory.writes.last, ('Private/mix', '104,101,102', ''));
-    expect(directory.entries, isEmpty);
-  });
+      await tap(tester, 'Open');
+      await tap(tester, 'Edit playlist');
+      await removeTracks(tester, directory.entries);
+      expect(find.text('Empty playlist'), findsOneWidget);
+      expect(directory.writes, hasLength(1));
+      await tap(tester, 'Save');
+      expect(directory.writes.last, ('Private/mix', '104,101,102', ''));
+      expect(directory.entries, isEmpty);
+    });
+  }
 
   testWidgets('standard Save retains the correct duplicate and verifies a combined move and removal', (tester) async {
     registry.source = server = makeServer(gerbera: false);
@@ -1128,25 +1159,32 @@ void main() {
     expect(find.text('Move playlist…'), findsNothing);
   });
 
-  for (final access in ['writable', 'restricted playlist', 'read-only account', 'rename only', 'ordinary proxy',
+  for (final access in ['writable', 'restricted playlist', 'read-only account', 'rename only',
+    'Gerbera with W', 'Gerbera without W', 'Gerbera other server', 'Gerbera restricted',
     'favorites', 'other home control', 'other origin SCPD']) {
     testWidgets('playlist actions through a paired home: $access', (tester) async {
+      final gerbera = access.startsWith('Gerbera');
+      app.homes.proxy.write = gerbera && access != 'Gerbera without W';
       directory.actions.addAll([ContentDirectory.deletePlaylistAction, ContentDirectory.renamePlaylistAction,
         ContentDirectory.movePlaylistAction]);
       if (access == 'read-only account') directory.actions.clear();
       if (access == 'rename only') directory.actions.remove(ContentDirectory.deletePlaylistAction);
       final calls = <String>[];
-      final target = await discoverHomeServer(subsonic: access != 'ordinary proxy', calls: calls,
-          control: access == 'other home control' ? '/h/other/u/127.0.0.1:7445/d/music/ctl/cds' : 'ctl/cds',
+      final target = await discoverHomeServer(subsonic: !gerbera, calls: calls,
+          control: switch (access) {
+            'other home control' => '/h/other/u/127.0.0.1:7445/d/music/ctl/cds',
+            'Gerbera other server' => '/h/home/u/192.168.1.43:49152/control',
+            _ => 'ctl/cds',
+          },
           scpd: access == 'other origin SCPD' ? 'http://127.0.0.1:9999/h/home/u/127.0.0.1:7445/d/music/cds.xml' : 'cds.xml');
-      await editMenu(tester, target: target, id: access == 'favorites' ? 'starred' : 'playlist/mix',
-          parent: 'playlists', restricted: access == 'restricted playlist');
-      final writable = access == 'writable';
+      await editMenu(tester, target: target, id: gerbera ? 'Private/mix' : access == 'favorites' ? 'starred' : 'playlist/mix',
+          parent: gerbera ? 'Private' : 'playlists', restricted: access.contains('restricted'));
+      final writable = access == 'writable' || access == 'Gerbera with W';
       expect(find.text('Edit playlist'), writable ? findsOneWidget : findsNothing);
       expect(find.text('Delete playlist'), writable ? findsOneWidget : findsNothing);
       expect(find.text('Rename playlist…'), writable || access == 'rename only' ? findsOneWidget : findsNothing);
-      expect(find.text('Move playlist…'), findsNothing);
-      expect(calls, ['writable', 'read-only account', 'rename only'].contains(access) ? ['SCPD'] : isEmpty);
+      expect(find.text('Move playlist…'), gerbera && writable ? findsOneWidget : findsNothing);
+      expect(calls, writable || ['read-only account', 'rename only'].contains(access) ? ['SCPD'] : isEmpty);
       if (writable) {
         await tap(tester, 'Edit playlist');
         await removeTracks(tester, ['103']);
@@ -1167,6 +1205,29 @@ void main() {
       }
     });
   }
+
+  testWidgets('losing W stops a pending append and hides subsequent playlist choices', (tester) async {
+    await usePairedGerbera();
+    await open(tester, 'Private');
+    await choosePlaylist(tester, 'Mix');
+    app.homes.proxy.write = false;
+    await tap(tester, 'Add');
+    expect(directory.writes, isEmpty);
+    await tap(tester, 'Cancel');
+    await trackList(tester);
+    expect(find.text('Select tracks'), findsNothing);
+    await launch(tester, (context) => showTrackInfo(context, track));
+    expect(find.text('Add to server playlist'), findsNothing);
+  });
+
+  testWidgets('a paired Gerbera with W can move to another writable folder', (tester) async {
+    await usePairedGerbera();
+    directory.emptyFolder = 'Party';
+    await openMove(tester);
+    await tap(tester, 'Party');
+    await tap(tester, 'Move here');
+    expect(directory.writes, [('Private/mix', 'Party', '')]);
+  });
 
   for (final blocked in ['off', 'restricted', 'home', 'via', 'public', 'unsupported']) {
     testWidgets('playlist editor stays hidden for $blocked', (tester) async {
@@ -1320,6 +1381,7 @@ void main() {
 
   for (final search in [false, true]) {
     testWidgets('batch append from ${search ? "Navidrome search" : "Gerbera browse"} uses displayed order', (tester) async {
+      setScreenSize(tester, const Size(375, 667));
       if (search) {
         server = makeServer(gerbera: false, subsonic: true);
         directory.folderContents['0'] = directory._folderXml('playlists', '0', 'Playlists', writable: true);
@@ -1663,6 +1725,46 @@ void main() {
     expect(tester.widget<IconButton>(forward).onPressed, isNull);
     expect(directory.writes, isEmpty);
   });
+
+  for (final (size, keyboard, padding) in const [
+    (Size(320, 568), 260.0, FakeViewPadding()),
+    (Size(568, 320), 216.0, FakeViewPadding()),
+    (Size(390, 844), 336.0, FakeViewPadding(top: 47, bottom: 34)),
+    (Size(844, 390), 247.0, FakeViewPadding(left: 47, right: 47, bottom: 21)),
+  ]) {
+    testWidgets('paired playlist and folder names stay editable above the keyboard at $size', (tester) async {
+      await usePairedGerbera();
+      setScreenSize(tester, size);
+      tester.view.padding = tester.view.viewPadding = padding;
+      const name = 'Live performances from the summer concert season in the park';
+      directory.folderCreation.add('Private');
+      directory.folderContents['Private'] = _playlistXml('Private/mix', title: name);
+      await open(tester, 'Private');
+      await choosePlaylist(tester, name);
+      expect(enteredName(tester), name);
+      await nameNewFolder(tester, name);
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(TextField, 'Folder name').hitTestable(), findsOneWidget);
+      expect(find.text('Cancel').hitTestable(), findsOneWidget);
+      await tap(tester, 'Create');
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      await tap(tester, 'New');
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
+      await tester.pumpAndSettle();
+      await tester.enterText(playlistName(), name);
+      await tester.pumpAndSettle();
+      expect(playlistName().hitTestable(), findsOneWidget);
+      expect(find.text('Cancel').hitTestable(), findsOneWidget);
+      expect(find.text('Create and add').hitTestable(), findsOneWidget);
+      expect(tester.getBottomLeft(playlistName()).dy, lessThanOrEqualTo(size.height - keyboard));
+      await tap(tester, 'Create and add');
+      expect(directory.writes, [
+        ('mkdir', 'Private', name), ('create', 'folder-1', name), ('append', 'folder-1/new', '42'),
+      ]);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+  }
 
   for (final size in const [Size(375, 667), Size(768, 1024)]) {
     testWidgets('folders and playlists scroll together to the last destination at $size', (tester) async {

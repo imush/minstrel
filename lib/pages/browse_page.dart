@@ -280,7 +280,7 @@ class _BrowsePageState extends State<BrowsePage> {
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
     final playlist = _playlist;
     final headerArt = playlist?.albumArt ?? widget.albumArt ?? (hasItems ? items.first.albumArt : null);
-    final canManage = playlist?.isWritablePlaylist == true && AppServices.instance.serverPlaylists.value;
+    final canManage = playlist?.isWritablePlaylist == true && canWriteServerPlaylists(widget.server);
     final showHeader = isLeaf && headerArt != null;
     final listId = _listId;
     void open(Widget page) => pushKeepingScrollPosition(context, page, sameList: () => _listId == listId);

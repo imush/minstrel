@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:minstrel_core/minstrel_core.dart';
 import 'package:test/test.dart';
 
@@ -24,6 +25,7 @@ class FakeLaunchpad {
   bool rejectResume = false;
   int stallsLeft = 0;
   bool stallInfo = false;
+  bool? write;
   String? nextResumeProfile;
   int dropAfter = 300000;
   String? token;
@@ -74,12 +76,23 @@ class FakeLaunchpad {
       res.write(jsonEncode({
         'name': 'Test home',
         'version': 'test',
+        'device': {if (write != null) 'write': write},
         'addresses': ['home.example.net:443', address],
         'transcode': ['aac-128', 'aac-192'],
         'servers': [
           {'udn': 'uuid:s1', 'name': 'Music', 'description': '$base/u/192.168.1.9:9791/desc.xml'},
         ],
       }));
+      return res.close();
+    }
+    if (req.uri.path == '/u/192.168.1.9:9791/control') {
+      await req.drain<void>();
+      if (dropsLeft > 0) {
+        dropsLeft--;
+        (await res.detachSocket(writeHeaders: false)).destroy();
+        return;
+      }
+      res.write('<Envelope><BrowseResponse/></Envelope>');
       return res.close();
     }
     if (req.uri.path == '/u/192.168.1.9:9790/cover.jpg') {
@@ -212,6 +225,41 @@ void main() {
     test('reports a bad code', () async {
       await expectLater(pairWithLaunchpad(invitation(code: 'nope'), deviceName: 'p'),
           throwsA(isA<LaunchpadException>().having((e) => e.problem, 'problem', LaunchpadProblem.badCode)));
+    });
+
+    test('only the paired home that grants write access can be edited', () async {
+      final home = await pairWithLaunchpad(invitation(), deviceName: 'p');
+      proxy.add(home);
+      await proxy.info(home.id);
+      expect(proxy.canWrite(home.id), isFalse);
+      lp.write = true;
+      await proxy.info(home.id);
+      expect(proxy.canWrite(home.id), isTrue);
+      expect(proxy.canWrite('other'), isFalse);
+      lp.write = false;
+      await proxy.info(home.id);
+      expect(proxy.canWrite(home.id), isFalse);
+    });
+
+    test('a lost playlist reply retries a browse but never appends twice', () async {
+      final home = await pairWithLaunchpad(invitation(), deviceName: 'p');
+      proxy.add(home);
+      lp.write = true;
+      final url = (await proxy.info(home.id)).servers.single.description.resolve('control');
+      final client = http.Client();
+      addTearDown(client.close);
+      final directory = ContentDirectory(SoapClient(client), UpnpService(
+        serviceType: 'urn:schemas-upnp-org:service:ContentDirectory:1', serviceId: 'cd',
+        controlUrl: url, eventSubUrl: url, scpdUrl: url,
+      ));
+      final posts = lp.requests.where((r) => r.method == 'POST' && r.uri.path.endsWith('/control'));
+      lp.dropsLeft = 1;
+      await expectLater(directory.addToPlaylist('8', '42'),
+          throwsA(isA<UpnpActionException>().having((e) => e.httpStatus, 'status', HttpStatus.gatewayTimeout)));
+      expect(posts, hasLength(1));
+      lp.dropsLeft = 1;
+      await directory.browse('8');
+      expect(posts, hasLength(3));
     });
 
     test('relays with the token and a loopback base', () async {

@@ -441,6 +441,7 @@ class HomeProxy {
     final info = LaunchpadInfo.fromJson(jsonDecode(body) as Map<String, dynamic>);
     link.transcode = info.transcode;
     link.video = info.video;
+    link.canWrite = info.canWrite;
     return info;
   }
 
@@ -465,6 +466,9 @@ class HomeProxy {
 
   /// Whether home [id]'s launchpad can compress, as of its last answer.
   bool canCompress(String id) => _links[id]?.transcode.isNotEmpty ?? false;
+
+  /// For showing playlist actions. The launchpad checks each write itself.
+  bool canWrite(String id) => _links[id]?.canWrite ?? false;
 
   /// Profile a local GET for music from this home would actually request.
   String? compressionFor(String id) {
@@ -894,6 +898,7 @@ class _Link {
 
   /// How far from home this device may fetch video.
   VideoReach video = VideoReach.home;
+  bool canWrite = false;
   Future<String>? _probing;
   HomeStatus status = const HomeStatus(HomeState.connecting);
 
@@ -965,17 +970,24 @@ class _Link {
   }
 
   /// Sends a request to the launchpad, finding a working address first and
-  /// trying again once on another if the connection fails.
+  /// trying another once if the request is safe to repeat.
   Future<HttpClientResponse> send(
       String method, String path, Map<String, List<String>> headers, List<int>? body, Uri base) async {
     for (var attempt = 0;; attempt++) {
       final addr = await _connect();
+      var canRetry = attempt == 0;
       try {
         final rq = await _client.openUrl(method, Uri.parse('https://$addr$path'));
         rq.followRedirects = false;
         headers.forEach(rq.headers.set);
         rq.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${home.token}');
         rq.headers.set('X-Minstrel-Base', base.toString());
+        // UPnP reads and writes both use POST. Once we start sending a write,
+        // a lost reply could mean the server already added the track.
+        if (canRetry && method == 'POST' && path.startsWith('/u/')) {
+          final action = rq.headers.value('soapaction')?.split('#').last.replaceAll('"', '');
+          canRetry = action == 'Browse' || action == 'Search' || action?.startsWith('Get') == true;
+        }
         if (body != null) {
           rq.contentLength = body.length;
           rq.add(body);
@@ -988,7 +1000,7 @@ class _Link {
       } on Object catch (e) {
         if (!isConnectionError(e)) rethrow;
         _address = null;
-        if (attempt >= 1) {
+        if (!canRetry) {
           final tried = ['$addr — ${describeFailure(e, mismatched: _mismatch)}'];
           _set(HomeStatus(HomeState.unreachable,
               problem: _mismatch ? LaunchpadProblem.wrongCertificate : LaunchpadProblem.unreachable,

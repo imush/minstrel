@@ -184,9 +184,12 @@ class LaunchpadInfo {
   /// switches there (`/api/rooms`); false from launchpads before 0.6.
   final bool rooms;
 
+  /// The device's W permission for UPnP servers. Subsonic uses its own account permissions.
+  final bool canWrite;
+
   const LaunchpadInfo(this.name, this.version, this.servers,
       [this.addresses = const [], this.relays, this.transcode = const [], this.canInvite = false,
-      this.video = VideoReach.home, this.rooms = false]);
+      this.video = VideoReach.home, this.rooms = false, this.canWrite = false]);
 
   static LaunchpadInfo fromJson(Map<String, dynamic> j) => LaunchpadInfo(
     j['name'] as String? ?? '',
@@ -206,6 +209,7 @@ class LaunchpadInfo {
     (j['device'] as Map?)?['share'] == true,
     VideoReach.byName((j['device'] as Map?)?['video'] as String?),
     j['rooms'] == true,
+    (j['device'] as Map?)?['write'] == true,
   );
 }
 

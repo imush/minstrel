@@ -160,7 +160,7 @@ class _SettingsPageState extends State<SettingsPage> {
           PreferenceSwitch(
             preference: _app.serverPlaylists,
             title: 'Edit server playlists',
-            subtitle: 'Create playlists and add tracks on compatible servers. Edit or delete playlists on your local network.',
+            subtitle: 'Create and edit playlists on compatible servers at home or through a launchpad with write access.',
           ),
           const Divider(),
           ListTile(

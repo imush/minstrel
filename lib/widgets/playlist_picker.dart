@@ -14,43 +14,49 @@ bool _canReference(DidlItem track, MediaServer server) =>
 
 bool _supportsAppend(Set<String> actions) => actions.contains(ContentDirectory.createReferenceAction);
 
+/// Remote UPnP changes need W. The Subsonic bridge checks each account instead.
+bool canWriteServerPlaylists(MediaServer server) {
+  final app = AppServices.instance;
+  if (!app.serverPlaylists.value) return false;
+  final home = server.homeId;
+  final location = server.device.location;
+  if (home == null) return server.via == null && !HomeProxy.isHomeUrl(location);
+  if (home.isEmpty || server.via == null) return false;
+  final proxy = app.homes.proxy;
+  if (!server.device.isSubsonicBridge && !proxy.canWrite(home)) return false;
+
+  // The description, action list and control endpoint must use the same paired server.
+  final base = proxy.base(home);
+  final path = location.pathSegments;
+  if (path.length < 4 || path[3].isEmpty) return false;
+  final prefix = '${base.path}/u/${path[3]}/';
+  final service = server.contentDirectory.service;
+  bool throughHome(Uri url) => url.scheme == base.scheme && url.authority == base.authority &&
+      url.path.startsWith(prefix);
+  return throughHome(location) && throughHome(service.scpdUrl) && throughHome(service.controlUrl);
+}
+
 /// A menu entry for a track that can be referenced on its originating server.
 Widget? serverPlaylistAction(BuildContext context, DidlItem? track) {
   final udn = track?.serverUdn;
-  if (track == null || udn == null) return null;
-  final app = AppServices.instance;
-  if (!app.serverPlaylists.value) return null;
-  final server = app.registry.server(udn);
-  if (server == null || !_canReference(track, server)) return null;
-  return _playlistAction(context, server.contentDirectory.playlistActions(),
+  if (track == null || udn == null || !AppServices.instance.serverPlaylists.value) return null;
+  final server = AppServices.instance.registry.server(udn);
+  if (server == null || !canWriteServerPlaylists(server) || !_canReference(track, server)) return null;
+  return _playlistAction(context, server, server.contentDirectory.playlistActions(),
       supports: _supportsAppend,
       icon: Icons.playlist_add_outlined, label: 'Add to server playlist',
       open: (_) => showPlaylistPicker(context, server, track));
 }
 
-/// Manage a writable playlist locally or through its paired Subsonic bridge.
+/// Manage a writable playlist using the actions advertised by its server.
 Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContainer playlist,
     {VoidCallback? onRemoved, VoidCallback? onRenamed}) {
-  if (!playlist.isWritablePlaylist || !AppServices.instance.serverPlaylists.value) return null;
+  if (!playlist.isWritablePlaylist || !canWriteServerPlaylists(server)) return null;
   final directory = server.contentDirectory;
-  final home = server.homeId;
-  final paired = home != null || server.via != null;
-  if (paired) {
-    // Favorites also accepts track references, but is not a user playlist.
-    if (!server.device.isSubsonicBridge || home == null || server.via == null ||
-        !playlist.id.startsWith('playlist/')) {
-      return null;
-    }
-    final location = server.device.location;
-    bool throughHome(Uri url) => HomeProxy.isHomeUrl(url) && url.scheme == 'http' &&
-        url.authority == location.authority && url.pathSegments.length > 2 && url.pathSegments[1] == home;
-    if (!throughHome(location) || !throughHome(directory.service.controlUrl) ||
-        !throughHome(directory.service.scpdUrl)) {
-      return null;
-    }
-  }
+  // Favorites accepts track references but is not a user playlist.
+  if (server.homeId != null && server.device.isSubsonicBridge && !playlist.id.startsWith('playlist/')) return null;
   Future<Set<String>> supportedActions() async {
-    if (!paired && !await isLocalAddress(directory.service.controlUrl.authority)) return const <String>{};
+    if (server.homeId == null && !await isLocalAddress(directory.service.controlUrl.authority)) return const <String>{};
     final advertised = await directory.playlistActions();
     return server.device.isGerbera ? advertised : advertised.difference({
       ContentDirectory.reorderPlaylistAction, ContentDirectory.updatePlaylistAction, ContentDirectory.movePlaylistAction,
@@ -73,7 +79,7 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
     server.playlistChanged(playlist.parentId, playlist.id);
   }
   return Column(mainAxisSize: MainAxisSize.min, children: [
-    _playlistAction(context, actions,
+    _playlistAction(context, server, actions,
       supports: (names) => names.contains(ContentDirectory.reorderPlaylistAction) ||
           names.contains(ContentDirectory.updatePlaylistAction) || names.contains(ContentDirectory.deletePlaylistAction),
       icon: Icons.edit_outlined, label: 'Edit playlist',
@@ -84,25 +90,25 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
         if (result == PlaylistEditResult.deleted) onRemoved?.call();
         if (result != null) server.playlistChanged(playlist.parentId, playlist.id);
       }),
-    _playlistAction(context, actions,
+    _playlistAction(context, server, actions,
       supports: (names) => names.contains(ContentDirectory.renamePlaylistAction),
       icon: Icons.drive_file_rename_outline, label: 'Rename playlist…',
       open: (_) => change(rename: true)),
-    _playlistAction(context, actions,
-      supports: (names) => !paired && names.contains(ContentDirectory.movePlaylistAction),
+    _playlistAction(context, server, actions,
+      supports: (names) => names.contains(ContentDirectory.movePlaylistAction),
       icon: Icons.drive_file_move, label: 'Move playlist…',
       open: (_) async {
         final moved = await _showPicker(context, _PlaylistPicker.move(server: server, source: playlist));
         if (moved == 1) onRemoved?.call();
       }),
-    _playlistAction(context, actions,
+    _playlistAction(context, server, actions,
       supports: (names) => names.contains(ContentDirectory.deletePlaylistAction),
       icon: Icons.delete_outline, label: 'Delete playlist',
       open: (_) => change(rename: false)),
   ]);
 }
 
-Widget _playlistAction(BuildContext context, Future<Set<String>> actions, {
+Widget _playlistAction(BuildContext context, MediaServer server, Future<Set<String>> actions, {
   required bool Function(Set<String>) supports,
   required IconData icon,
   required String label,
@@ -118,7 +124,7 @@ Widget _playlistAction(BuildContext context, Future<Set<String>> actions, {
         title: Text(label),
         onTap: () {
           Navigator.pop(sheet);
-          if (context.mounted && AppServices.instance.serverPlaylists.value) open(names);
+          if (context.mounted && canWriteServerPlaylists(server)) open(names);
         },
       );
     },
@@ -163,10 +169,11 @@ class _PlaylistTrackListState extends State<PlaylistTrackList> {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
     valueListenable: AppServices.instance.serverPlaylists,
-    builder: (context, enabled, _) {
+    builder: (context, _, _) {
       final eligible = widget.tracks.whereType<DidlItem>().where((track) => _canReference(track, widget.server));
       return FutureBuilder<Set<String>>(
-        future: enabled && eligible.isNotEmpty ? widget.server.contentDirectory.playlistActions() : null,
+        future: canWriteServerPlaylists(widget.server) && eligible.isNotEmpty
+            ? widget.server.contentDirectory.playlistActions() : null,
         builder: (context, snapshot) {
           final supported = snapshot.connectionState != ConnectionState.none &&
               snapshot.hasData && _supportsAppend(snapshot.data!);
@@ -218,7 +225,7 @@ Future<void> showPlaylistPicker(BuildContext context, MediaServer server, DidlIt
 /// Returns the number of tracks to remove from the selection. A lost response
 /// may already have written the current track, so it must be checked by hand.
 Future<int> _pickForTracks(BuildContext context, MediaServer server, List<DidlItem> tracks) async {
-  if (!AppServices.instance.serverPlaylists.value ||
+  if (!canWriteServerPlaylists(server) ||
       tracks.isEmpty || !tracks.every((track) => _canReference(track, server))) {
     return 0;
   }
@@ -435,25 +442,48 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     });
   }
 
+  bool _compactLandscape(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    return size.height < 480 && size.width >= 500;
+  }
+
+  // Keep the field mounted outside the scrolling destinations. A landscape
+  // keyboard can leave room for only one row.
+  Widget _nameActions(BuildContext context, Widget field, List<Widget> actions, {Widget? newPlaylist}) {
+    final inline = _compactLandscape(context);
+    return SizedBox(
+      width: 520,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          Expanded(child: field),
+          ?newPlaylist,
+          if (inline) ...actions,
+        ]),
+        if (!inline) OverflowBar(alignment: MainAxisAlignment.end, children: actions),
+      ]),
+    );
+  }
+
   Future<void> _newFolder(PlaylistDestination parent) async {
     var title = '';
     final name = await showDialog<String>(
       context: context,
-      builder: (dialog) => StatefulBuilder(builder: (_, update) => AlertDialog(
+      builder: (dialog) => StatefulBuilder(builder: (context, update) => AlertDialog(
         scrollable: true,
+        insetPadding: const EdgeInsets.all(8),
+        actionsPadding: const EdgeInsets.all(8),
         title: const Text('New folder'),
-        content: TextField(
+        actions: [_nameActions(context, TextField(
           autofocus: true, decoration: const InputDecoration(labelText: 'Folder name'),
           onChanged: (value) => update(() => title = value.trim()),
           onSubmitted: (_) { if (title.isNotEmpty) Navigator.pop(dialog, title); },
-        ),
-        actions: [
+        ), [
           TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('Cancel')),
           FilledButton(onPressed: title.isEmpty ? null : () => Navigator.pop(dialog, title), child: const Text('Create')),
-        ],
+        ])],
       )),
     );
-    if (name == null || !mounted || _writing || parent != _destination) return;
+    if (name == null || !mounted || _writing || parent != _destination || !canWriteServerPlaylists(widget.server)) return;
     setState(() {
       _writing = true;
       _error = null;
@@ -490,7 +520,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
   Future<void> _move(DidlContainer source, PlaylistDestination destination) async {
     final folder = destination.folder;
     final app = AppServices.instance;
-    if (_writing || !app.serverPlaylists.value || folder.id == source.parentId || !destination.canCreate) return;
+    if (_writing || !canWriteServerPlaylists(widget.server) || folder.id == source.parentId || !destination.canCreate) return;
     setState(() {
       _writing = true;
       _error = null;
@@ -520,7 +550,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
         );
         if (overwrite != true) return;
       }
-      if (!mounted || !app.serverPlaylists.value) return;
+      if (!mounted || !canWriteServerPlaylists(widget.server)) return;
       sent = true;
       id = await _directory.movePlaylist(source.id, folder.id, replaceId: conflict?.id);
       moved = true;
@@ -548,7 +578,7 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
   Future<void> _save() async {
     final playlist = _playlist;
     final name = playlist?.title ?? _name.text.trim();
-    if (_writing || !AppServices.instance.serverPlaylists.value ||
+    if (_writing || !canWriteServerPlaylists(widget.server) ||
         (playlist == null && (!_creating || name.isEmpty || _destination?.canCreate != true))) {
       return;
     }
@@ -590,27 +620,32 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
     if (mounted) Navigator.pop(context, result);
   }
 
-  Widget _navigation() {
+  Widget _navigation({required bool compact}) {
     final current = _destination;
     final path = <String, PlaylistDestination>{};
     for (var folder = current; folder != null; folder = _parents[folder.folder.id]) {
       path[folder.folder.id] = folder;
     }
-    return Column(children: [
-      Row(children: [
-        IconButton(
-          tooltip: 'Back', icon: const Icon(Icons.arrow_back),
-          onPressed: _writing || _back.isEmpty ? null : () => _travel(_back, _forward),
-        ),
-        IconButton(
-          tooltip: 'Forward', icon: const Icon(Icons.arrow_forward),
-          onPressed: _writing || _forward.isEmpty ? null : () => _travel(_forward, _back),
-        ),
-        IconButton(
-          tooltip: 'Up one level', icon: const Icon(Icons.arrow_upward),
-          onPressed: current == null || _writing ? null : () => _open(_parents[current.folder.id]),
-        ),
-        if (widget.source == null && current != null && current.canCreate && current.folder.canCreateFolder)
+    final controls = [
+      IconButton(
+        tooltip: 'Back', icon: const Icon(Icons.arrow_back),
+        onPressed: _writing || _back.isEmpty ? null : () => _travel(_back, _forward),
+      ),
+      IconButton(
+        tooltip: 'Forward', icon: const Icon(Icons.arrow_forward),
+        onPressed: _writing || _forward.isEmpty ? null : () => _travel(_forward, _back),
+      ),
+      IconButton(
+        tooltip: 'Up one level', icon: const Icon(Icons.arrow_upward),
+        onPressed: current == null || _writing ? null : () => _open(_parents[current.folder.id]),
+      ),
+      if (widget.source == null && current != null && current.canCreate && current.folder.canCreateFolder)
+        if (compact || MediaQuery.sizeOf(context).width < 380)
+          IconButton(
+            tooltip: 'New folder', icon: const Icon(Icons.create_new_folder_outlined),
+            onPressed: _writing ? null : () => _newFolder(current),
+          )
+        else
           Expanded(child: Align(
             alignment: Alignment.centerRight,
             child: TextButton.icon(
@@ -619,40 +654,41 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
               label: const Text('New folder'),
             ),
           )),
-      ]),
-      Row(children: [
-        IconButton(
-          tooltip: 'Select a folder', icon: const Icon(Icons.home_outlined),
-          onPressed: current == null || _writing ? null : () => _open(null),
-        ),
-        if (current == null)
-          const Expanded(child: Text('Select a folder'))
-        else
-          Expanded(child: Align(
-            alignment: Alignment.centerLeft,
-            child: SingleChildScrollView(
-              key: ValueKey(current.folder.id),
-              scrollDirection: Axis.horizontal,
-              reverse: true,
-              child: Row(children: [
-                for (final part in [...current.ancestors, current.folder]) ...[
-                  const Icon(Icons.chevron_right, size: 16),
-                  if (path[part.id] case final destination?)
-                    TextButton(
-                      onPressed: _writing || destination == current ? null : () => _open(destination),
-                      child: Text(part.title),
-                    )
-                  else
-                    Text(part.title, style: Theme.of(context).textTheme.bodySmall),
-                ],
-              ]),
-            ),
-          )),
-      ]),
-    ]);
+    ];
+    final location = [
+      IconButton(
+        tooltip: 'Select a folder', icon: const Icon(Icons.home_outlined),
+        onPressed: current == null || _writing ? null : () => _open(null),
+      ),
+      if (current == null)
+        const Expanded(child: Text('Select a folder'))
+      else
+        Expanded(child: Align(
+          alignment: Alignment.centerLeft,
+          child: SingleChildScrollView(
+            key: ValueKey(current.folder.id),
+            scrollDirection: Axis.horizontal,
+            reverse: true,
+            child: Row(children: [
+              for (final part in [...current.ancestors, current.folder]) ...[
+                const Icon(Icons.chevron_right, size: 16),
+                if (path[part.id] case final destination?)
+                  TextButton(
+                    onPressed: _writing || destination == current ? null : () => _open(destination),
+                    child: Text(part.title),
+                  )
+                else
+                  Text(part.title, style: Theme.of(context).textTheme.bodySmall),
+              ],
+            ]),
+          ),
+        )),
+    ];
+    return compact ? Row(children: [...controls, ...location])
+        : Column(children: [Row(children: controls), Row(children: location)]);
   }
 
-  Widget _entries(_FolderContents? contents) {
+  Widget _entries(_FolderContents? contents, {required int visibleRows}) {
     final id = _destination?.folder.id;
     final folders = [...?_children[id]]..sort((a, b) => a.folder.title.compareTo(b.folder.title));
     final playlists = contents?.entries ?? const <DidlContainer>[];
@@ -676,10 +712,10 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
       });
     }
     return SizedBox(
-      height: _rowHeight * rows.clamp(1, 3),
+      height: _rowHeight * rows.clamp(1, visibleRows),
       child: Scrollbar(
         controller: _scroll,
-        thumbVisibility: rows > 3,
+        thumbVisibility: rows > visibleRows,
         child: ListView.builder(
           key: ValueKey(id),
           controller: _scroll,
@@ -743,10 +779,15 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
         final canCreate = contents != null && destination?.canCreate == true && !_writing;
         final canSave = !_writing && contents != null &&
             (_playlist != null || (canCreate && _creating && _name.text.trim().isNotEmpty));
+        final compact = _compactLandscape(context);
+        final cancel = TextButton(onPressed: _writing ? null : () => Navigator.pop(context), child: const Text('Cancel'));
         return AlertDialog(
           scrollable: true,
-          insetPadding: const EdgeInsets.all(12),
-          contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+          insetPadding: const EdgeInsets.all(8),
+          actionsPadding: const EdgeInsets.all(8),
+          titlePadding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          titleTextStyle: Theme.of(context).textTheme.titleLarge,
+          contentPadding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
           title: Text(source == null ? 'Add to server playlist' : 'Move playlist'),
           content: SizedBox(
             width: 520,
@@ -755,16 +796,16 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
               children: [
                 Text(source?.title ?? (widget.tracks.length == 1
                     ? widget.tracks.single.title : '${widget.tracks.length} tracks selected'),
-                    maxLines: 2, overflow: TextOverflow.ellipsis),
-                if (!flat) _navigation(),
-                const Divider(),
+                    maxLines: compact ? 1 : 2, overflow: TextOverflow.ellipsis),
+                if (!flat) _navigation(compact: compact),
+                if (!compact) const Divider(),
                 if ((_writing || loading || _searches.containsKey(id)) && ModalRoute.isCurrentOf(context) == true)
                   const LinearProgressIndicator(),
                 if (destination != null && snapshot.hasError) ...[
                   const Text('Could not load this folder.'),
                   TextButton(onPressed: () => setState(_reload), child: const Text('Retry')),
                 ] else if (!loading)
-                  _entries(contents),
+                  _entries(contents, visibleRows: compact ? 2 : 3),
                 if (_failed.contains(id)) ...[
                   if (!flat) const Text('Could not load all destination folders.'),
                   TextButton(
@@ -772,28 +813,6 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
                     child: Text(flat ? 'Retry playlists' : 'Retry folders'),
                   ),
                 ],
-                const SizedBox(height: 12),
-                if (source == null) Row(children: [
-                  Expanded(child: TextFormField(
-                    controller: _name,
-                    focusNode: _nameFocus,
-                    enabled: canCreate,
-                    decoration: const InputDecoration(labelText: 'Playlist name', border: OutlineInputBorder()),
-                    onChanged: (_) => setState(() {
-                      _playlist = null;
-                      _revealIndex = null;
-                      _creating = true;
-                    }),
-                  )),
-                  const SizedBox(width: 8),
-                  TextButton(
-                    onPressed: !canCreate ? null : () {
-                      setState(() => _selectPlaylist(null, creating: true));
-                      _nameFocus.requestFocus();
-                    },
-                    child: const Text('New'),
-                  ),
-                ]),
                 if (source != null && source.parentId == id)
                   const Text('This playlist is already in this folder. Choose another folder.')
                 else if (source == null && destination != null && !destination.canCreate)
@@ -806,15 +825,34 @@ class _PlaylistPickerState extends State<_PlaylistPicker> {
             ),
           ),
           actions: [
-            TextButton(onPressed: _writing ? null : () => Navigator.pop(context), child: const Text('Cancel')),
-            if (source != null)
+            if (source != null) ...[
+              cancel,
               FilledButton(
                 onPressed: _writing || destination == null || !destination.canCreate || source.parentId == id
                     ? null : () => _move(source, destination),
                 child: const Text('Move here'),
-              )
-            else
-              FilledButton(onPressed: canSave ? _save : null, child: Text(_creating ? 'Create and add' : 'Add')),
+              ),
+            ] else
+              _nameActions(context, TextFormField(
+                controller: _name,
+                focusNode: _nameFocus,
+                enabled: canCreate,
+                decoration: const InputDecoration(labelText: 'Playlist name', border: OutlineInputBorder()),
+                onChanged: (_) => setState(() {
+                  _playlist = null;
+                  _revealIndex = null;
+                  _creating = true;
+                }),
+              ), [
+                cancel,
+                FilledButton(onPressed: canSave ? _save : null, child: Text(_creating ? 'Create and add' : 'Add')),
+              ], newPlaylist: TextButton(
+                onPressed: !canCreate ? null : () {
+                  setState(() => _selectPlaylist(null, creating: true));
+                  _nameFocus.requestFocus();
+                },
+                child: const Text('New'),
+              )),
           ],
         );
       },
