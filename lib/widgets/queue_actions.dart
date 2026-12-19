@@ -47,6 +47,9 @@ Future<void> showQueueActions(
   bool? pinned,
   bool audio = true,
 }) async {
+  final video = track != null && track.isVideo;
+  final movie = video ? biggestResource(track) : null;
+  final canSave = video ? movie != null : (!audio && playlist == null) || playlist?.playlistResource != null;
   final action = await showMenuSheet<QueueAction>(
     pageContext,
     builder: (context) => Column(
@@ -96,11 +99,16 @@ Future<void> showQueueActions(
           ],
           // Empty playlists can still be edited even without playable tracks.
           ?playlistActions,
-          if ((!audio && playlist == null) || playlist?.playlistResource != null) ...[
+          if (canSave) ...[
             ListTile(
-              leading: const Icon(Icons.save_alt),
-              title: const Text('Save a copy…'),
-              subtitle: const Text('Choose where it goes: Downloads, Files, a drive'),
+              leading: Icon(video ? Icons.download_outlined : Icons.save_alt),
+              title: Text(video ? 'Download video…' : 'Save a copy…'),
+              subtitle: Text(video
+                  ? [
+                      'Save a copy for another player',
+                      if (movie?.size case final int size when size >= 1 << 20) formatBytes(size),
+                    ].join(' · ')
+                  : 'Choose where it goes: Downloads, Files, a drive'),
               onTap: () => Navigator.pop(context, QueueAction.saveCopy),
             ),
             const Divider(height: 1),
@@ -150,7 +158,7 @@ Future<void> showQueueActions(
           if (info != null)
             ListTile(
               leading: const Icon(Icons.info_outline),
-              title: const Text('Track info'),
+              title: Text(video ? 'Video info' : 'Track info'),
               onTap: () {
                 Navigator.pop(context);
                 info();

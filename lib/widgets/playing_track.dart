@@ -125,6 +125,7 @@ class TrackTile extends StatelessWidget {
   final Uri? artUri;
   final Duration? duration;
   final bool showArtwork;
+  final bool video;
   final bool playing;
   final bool checked;
   final bool dense;
@@ -141,6 +142,7 @@ class TrackTile extends StatelessWidget {
     required this.artUri,
     required this.duration,
     required this.showArtwork,
+    this.video = false,
     required this.playing,
     required this.action,
     required this.onTap,
@@ -160,7 +162,7 @@ class TrackTile extends StatelessWidget {
     final theme = Theme.of(context);
     final numberWidth = dense ? 24.0 : 32.0;
     final hasSubtitle = subtitle?.trim().isNotEmpty ?? false;
-    final cover = showArtwork ? CoverArt.track(artUri, hasSubtitle: hasSubtitle) : null;
+    final cover = showArtwork ? CoverArt.track(artUri, hasSubtitle: hasSubtitle, video: video) : null;
     final tallArtwork = cover != null && hasSubtitle;
     const artworkInset = 4.0;
     // Compact vertical density caps a dense ListTile's leading widget at 40.

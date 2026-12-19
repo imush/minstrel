@@ -159,6 +159,9 @@ class _Routes extends HomeProxy {
 
   @override
   HomeStatus status(String id) => routes[id] ?? super.status(id);
+
+  @override
+  bool videoAllowed(String id) => videoReach(id).allows(status(id));
 }
 
 class _Homes extends Fake with ChangeNotifier implements Homes {
@@ -1432,6 +1435,71 @@ void main() {
     expect(indicator, findsNothing);
   });
 
+  testWidgets('video folders keep distinct films and offer downloads without starting music', (tester) async {
+    await enableFromHere();
+    final details = services.trackDetails.enabled;
+    final previous = details.value;
+    addTearDown(() => details.setEnabled(previous));
+    addTearDown(() => services.trackArtwork.setEnabled(false));
+    await details.setEnabled(true);
+    await services.trackArtwork.setEnabled(true);
+    services.homes.setRoute('remote', const HomeStatus(HomeState.connected, viaSatellite: true));
+    addTearDown(() => services.homes.proxy.routes.remove('remote'));
+    String film(String id, String source, String duration, {bool numbered = false}) =>
+        '<item id="$id" refID="$source" parentID="films"><dc:title>Interview</dc:title>'
+        '<upnp:class>object.item.videoItem.movie</upnp:class><upnp:artist>Artist</upnp:artist>'
+        '<upnp:album>Show $source</upnp:album>'
+        '${numbered ? '<upnp:originalTrackNumber>15</upnp:originalTrackNumber>' : ''}'
+        '<res protocolInfo="http-get:*:image/jpeg:*" size="4000">http://server/$source.jpg</res>'
+        '<res protocolInfo="http-get:*:video/mp4:*" duration="$duration">'
+        'http://127.0.0.1:47380/h/remote/u/server:80/$source/file.mp4</res></item>';
+    directory.pageSize = 2;
+    directory.root
+      ..clear()
+      ..addAll(didl([container('films', 'Video folder', cls: DidlContainer.folderClass)]));
+    directory.tracks
+      ..clear()
+      ..addAll(didl([
+        film('1', 'A', '0:05:19', numbered: true),
+        film('2', 'B', '0:17:28'),
+        film('3', 'A', '0:05:19'),
+        '<item id="4"><dc:title>Preview only</dc:title><upnp:class>object.item.videoItem</upnp:class>'
+            '<res protocolInfo="http-get:*:image/jpeg:*">http://server/still.jpg</res></item>',
+      ]));
+    await browse(tester);
+    await tap(tester, 'Video folder');
+    expect(directory.starts, [0, 0, 2]);
+    expect(find.text('Interview'), findsNWidgets(2));
+    expect(find.text('15'), findsNothing);
+    expect(find.text('5:19'), findsOneWidget);
+    expect(find.text('17:28'), findsOneWidget);
+    expect(find.text('Artist · Show B'), findsOneWidget);
+    expect(find.byTooltip('Play all'), findsNothing);
+    final row = find.widgetWithText(ItemTile, 'Artist · Show A');
+    expectTrackArtwork(tester, row, 44);
+    final art = find.descendant(of: row, matching: find.byType(CoverArt));
+    expect(tester.widget<CoverArt>(art).uri, Uri.parse('http://server/A.jpg'));
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.text('Video info'), findsOneWidget);
+    expect(find.text('Play'), findsNothing);
+    expect(find.text('Add to queue'), findsNothing);
+    await tap(tester, 'Download video…');
+    expect(find.textContaining("doesn't allow video"), findsOneWidget);
+    await tester.tap(find.descendant(of: row, matching: find.byTooltip('More')));
+    await tester.pumpAndSettle();
+    expect(find.text('Download video…'), findsOneWidget);
+    await tap(tester, 'Video info');
+    expect(find.text('video/mp4'), findsOneWidget);
+    expect(find.text('image/jpeg'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tap(tester, 'Preview only');
+    expect(find.text('Video info'), findsOneWidget);
+    expect(find.text('Download video…'), findsNothing);
+    expect(services.player.requests, isEmpty);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('track artwork is optional in mixed folders and albums, with a header only in albums', (tester) async {
     await browse(tester);
     Finder row(String title) => find.widgetWithText(ItemTile, title);
@@ -1452,7 +1520,8 @@ void main() {
     expect(tester.getSize(artwork('Third')), const Size.square(32));
     expect(tester.getRect(artwork('Third')).right, lessThanOrEqualTo(tester.getRect(find.text('3')).left));
     expect(tester.getRect(find.text('3')).right, lessThanOrEqualTo(tester.getRect(find.text('Third')).left));
-    expect(artwork('Film'), findsNothing);
+    expectTrackArtwork(tester, row('Film'), 32);
+    expect(tester.widget<CoverArt>(artwork('Film')).uri, Uri.parse('http://192.168.1.9:9790/art/film.jpg'));
     expect(tester.getSize(row('Third')).height, compactHeight);
 
     await tester.pageBack();
@@ -1475,7 +1544,7 @@ void main() {
     // Third has no details even though the second line is enabled.
     expectTrackArtwork(tester, row('Third'), 32);
     expect(tester.getSize(row('Third')).height, compactHeight);
-    expect(artwork('Film'), findsNothing);
+    expectTrackArtwork(tester, row('Film'), 44);
     await services.trackArtwork.setEnabled(false);
     await tester.pumpAndSettle();
     expect(find.byType(ItemTile), findsNWidgets(4));

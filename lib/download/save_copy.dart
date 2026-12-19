@@ -113,14 +113,24 @@ Future<void> cleanSaveScratch() async {
   }
 }
 
-/// The largest copy the server offers, since this is for keeping rather
-/// than streaming and a thumbnail is not what anybody means by "save".
-@visibleForTesting
+/// Prefer a declared video over an untyped file. A poster or subtitle can
+/// be the only resource with a known size, even for a very large video.
 DidlResource? biggestResource(DidlObject item) {
-  final http = item.resources.where((r) => r.isHttp).toList();
-  if (http.isEmpty) return null;
-  http.sort((a, b) => (b.size ?? 0).compareTo(a.size ?? 0));
-  return http.first;
+  final video = item is DidlItem && item.isVideo;
+  DidlResource? best;
+  DidlResource? fallback;
+  for (final r in item.resources) {
+    if (!r.isHttp) continue;
+    final mime = r.mimeType;
+    if (video && !(mime?.startsWith('video/') ?? false)) {
+      if (mime != null && mime != '*' && mime != 'application/octet-stream') continue;
+      if (r.uri == item.albumArt || item.additionalAlbumArt.contains(r.uri)) continue;
+      if (fallback == null || (r.size ?? 0) > (fallback.size ?? 0)) fallback = r;
+    } else if (best == null || (r.size ?? 0) > (best.size ?? 0)) {
+      best = r;
+    }
+  }
+  return best ?? fallback;
 }
 
 /// Why this can't be fetched, when a home says so. Video away from home is
@@ -141,22 +151,34 @@ String saveFileName(DidlObject item, DidlResource res) {
   final last = res.uri.pathSegments.lastOrNull ?? '';
   final dot = last.lastIndexOf('.');
   final playlistExt = item.isPlaylist ? res.playlistExtension : null;
-  if (playlistExt != null && (dot < 1 || last.toLowerCase() == 'file.$playlistExt')) {
+  String withExtension(String ext) {
     final title = _safe(item.title);
-    return title.toLowerCase().endsWith('.$playlistExt') ? title : '$title.$playlistExt';
+    return title.toLowerCase().endsWith(ext.toLowerCase()) ? title : '$title$ext';
   }
-  if (dot > 0 && dot < last.length - 1 && dot >= last.length - 6) return _safe(last);
+
+  if (playlistExt != null && (dot < 1 || last.toLowerCase() == 'file.$playlistExt')) {
+    return withExtension('.$playlistExt');
+  }
+  final named = dot > 0 && dot < last.length - 1 && dot >= last.length - 6;
+  // Some servers use the same placeholder (file.mkv, file.eng.mkv, ...)
+  // for every movie. Give those downloads the title shown in the list.
+  final placeholder = item is DidlItem && item.isVideo &&
+      RegExp(r'^file(?:\.[a-z]{2,3})?\.[a-z0-9]+$', caseSensitive: false).hasMatch(last);
+  if (named && !placeholder) return _safe(last);
   final ext = switch (res.mimeType) {
     'video/mp4' => '.mp4',
     'video/x-matroska' => '.mkv',
     'video/quicktime' => '.mov',
     'video/mpeg' => '.mpg',
     'video/x-msvideo' => '.avi',
+    'video/x-ms-wmv' => '.wmv',
+    'video/webm' => '.webm',
+    'video/ogg' => '.ogv',
     'image/jpeg' => '.jpg',
     'image/png' => '.png',
-    _ => '',
+    _ => named ? last.substring(dot) : '',
   };
-  return _safe('${item.title}$ext');
+  return withExtension(ext);
 }
 
 /// Nothing that could climb out of the directory or upset a file system.

@@ -65,7 +65,7 @@ class TrackDetailsPreference {
   }
 
   String? subtitleFor(DidlItem item) {
-    if (!enabled.value || !item.isAudio) return null;
+    if (!enabled.value || !item.isPlayable) return null;
     final text = item.trackSubtitle(selected);
     return text.isEmpty ? null : text;
   }

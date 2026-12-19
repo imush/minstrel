@@ -3,13 +3,14 @@ import 'package:flutter/services.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
+import '../download/save_copy.dart';
 import '../flac_description.dart';
 import 'cover_art.dart' show formatDuration;
 import 'playlist_picker.dart';
 
 /// Everything the server sent about a track: the usual fields first, then
 /// any other tags it carried. [resource] is the format being played, when
-/// there is one; otherwise the first the server lists.
+/// there is one. For a video, show the file offered for download.
 Future<void> showTrackInfo(BuildContext pageContext, DidlItem item, {DidlResource? resource}) {
   final rows = trackInfoRows(item, resource: resource);
   final flac = [?resource, ...item.resources]
@@ -68,7 +69,7 @@ Future<String?> _fullDescription(Uri uri) {
 
 /// The label and value of each line in [showTrackInfo].
 List<(String, String)> trackInfoRows(DidlItem item, {DidlResource? resource}) {
-  final res = resource ?? item.resources.firstOrNull;
+  final res = resource ?? (item.isVideo ? biggestResource(item) : item.resources.firstOrNull);
   return [
     if (item.performer != null) ('Artist', item.performer!),
     // Roles other than the plain artist, in the order the server gave them.
@@ -83,7 +84,7 @@ List<(String, String)> trackInfoRows(DidlItem item, {DidlResource? resource}) {
       ('Format', res.formatLabel),
       // Up here, not at the end: with MinimStreamer upsampling, this is
       // where the original file shows, and people look for it by Format.
-      if (item.otherFormats(res) case final other when other.isNotEmpty) ('Also as', other.join(', ')),
+      if (item.otherFormats(res) case final other when other.isNotEmpty && !item.isVideo) ('Also as', other.join(', ')),
       if (res.mimeType != null) ('Type', res.mimeType!),
       if (res.sampleFrequency != null) ('Sample rate', '${res.sampleFrequency} Hz'),
       if (res.bitsPerSample != null) ('Bit depth', '${res.bitsPerSample} bit'),

@@ -122,17 +122,26 @@ class _BrowsePageState extends State<BrowsePage> {
   }
 
   List<DidlObject> get _shown {
-    // Keep every raw server object for paging. Collapse only a unique container/file
-    // pair exposing the same playlist file in the same folder, even across pages.
+    // Keep every raw server object for paging. Match unique container/file
+    // pairs exposing the same playlist file in the same folder, even across pages.
     final pairedFiles = {
       for (final group in _playlistSiblings.values)
         if (group.length == 2 && group.any((o) => o is DidlContainer))
           ...group.whereType<DidlItem>(),
     };
     final words = foldForSearch(_filter ?? '').split(' ').where((w) => w.isNotEmpty).toList();
-    if (words.isEmpty && pairedFiles.isEmpty) return _objects;
+    // Two editions of a film can have the same title. Only collapse repeated
+    // references to the same server object, and keep playlist occurrences.
+    final videos = _playlist == null && _objects.whereType<DidlItem>().any((i) => i.isVideo)
+        ? <String>{}
+        : null;
+    if (words.isEmpty && pairedFiles.isEmpty && videos == null) return _objects;
     return _objects.where((o) {
       if (pairedFiles.contains(o)) return false;
+      if (videos != null && o is DidlItem && o.isVideo) {
+        final source = o.refId ?? o.id;
+        if (source.isNotEmpty && !videos.add(source)) return false;
+      }
       if (words.isEmpty) return true;
       final text = foldForSearch([
         o.title,
@@ -271,15 +280,15 @@ class _BrowsePageState extends State<BrowsePage> {
       );
 
   Widget _buildPage(BuildContext context, bool trackArtwork, Widget? _) {
-    final items = _objects.whereType<DidlItem>().where((i) => i.isPlayable).toList();
-    final hasItems = items.any((i) => i.isAudio);
+    final firstAudio = _objects.whereType<DidlItem>().where((i) => i.isAudio).firstOrNull;
+    final hasItems = firstAudio != null;
     final shown = _shown;
     final filtering = _filter != null;
     // A page of tracks with no folders shows the album art once at the top.
     // Check the contents because some servers report albums as plain folders.
     final isLeaf = hasItems && !_objects.any((o) => o is DidlContainer);
     final playlist = _playlist;
-    final headerArt = playlist?.albumArt ?? widget.albumArt ?? (hasItems ? items.first.albumArt : null);
+    final headerArt = playlist?.albumArt ?? widget.albumArt ?? firstAudio?.albumArt;
     final canManage = playlist?.isWritablePlaylist == true && AppServices.instance.serverPlaylists.value;
     final showHeader = isLeaf && headerArt != null;
     final listId = _listId;
@@ -416,10 +425,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         playlistChoice: choice(item, i),
                         playing: i == playingIndex,
                         trackDetails: AppServices.instance.trackDetails,
-                        // Video is listed so you can see it is there, and
-                        // greyed because Minstrel plays music. Opening it
-                        // is a job for a player built for video.
-                        enabled: item.isAudio,
+                        enabled: item.isPlayable,
                         showArtwork: trackArtwork,
                         onTap: () => AppServices.instance.playFromHereOnTap.value
                             ? _playFromHere(item, wholeList: true)
@@ -661,7 +667,7 @@ class ContainerTile extends StatelessWidget {
 }
 
 class ItemTile extends StatelessWidget {
-  /// Whether the row can be played. Video is shown but not offered.
+  /// Whether the row accepts a tap outside playlist selection.
   final bool enabled;
   final bool showArtwork;
   final bool playing;
@@ -691,14 +697,20 @@ class ItemTile extends StatelessWidget {
 
   Widget _buildRow(BuildContext context, Widget? _) {
     final choice = playlistChoice;
+    final video = item.isVideo;
+    final artwork = showArtwork && item.isPlayable;
+    final preview = artwork && video && item.albumArt == null
+        ? item.resources.where((r) => r.isHttp && r.mimeType?.startsWith('image/') == true).firstOrNull
+        : null;
     final tile = TrackTile(
       dense: true,
       title: item.title,
       subtitle: trackDetails.subtitleFor(item),
-      number: item.trackNumber,
-      artUri: item.albumArt,
+      number: video ? null : item.trackNumber,
+      artUri: item.albumArt ?? preview?.uri,
       duration: item.duration,
-      showArtwork: showArtwork && item.isAudio,
+      showArtwork: artwork,
+      video: video,
       playing: playing,
       checked: choice?.checked == true,
       action: choice != null
@@ -710,7 +722,7 @@ class ItemTile extends StatelessWidget {
               onPressed: onMore,
             ),
       enabled: choice == null ? enabled : choice.toggle != null,
-      onTap: choice == null ? onTap : choice.toggle,
+      onTap: choice != null ? choice.toggle : video ? onMore : onTap,
       onLongPress: choice == null ? onMore : null,
     );
     return choice == null ? tile : choice.wrap(context, tile);
