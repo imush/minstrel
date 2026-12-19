@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show min;
 
-import 'package:flutter/foundation.dart' show ValueListenable, listEquals, visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueListenable, debugPrint, listEquals, visibleForTesting;
 import 'package:flutter/widgets.dart' show IconData;
 import 'package:minstrel_core/minstrel_core.dart';
+
+import '../folder_shortcuts.dart';
 
 /// One entry in the car's menus: a folder to open, a track to play, or both.
 class CarNode {
@@ -95,6 +97,7 @@ class CarLibrary {
   final CarPlayer player;
   final CarHistoryStore store;
   ValueListenable<bool>? playFromHereOnTap;
+  ({FolderShortcuts folders, ContentDirectory directory})? Function(String udn)? folderShortcuts;
 
   CarLibrary(this.source, this.player, this.store) {
     var servers = source.servers;
@@ -117,8 +120,12 @@ class CarLibrary {
   final _changed = StreamController<String>.broadcast();
 
   /// Ids whose children have changed, for the car to ask again: [top],
-  /// [library], [history] or [queue].
+  /// [library], [history], [queue] or an open folder.
   Stream<String> get changed => _changed.stream;
+
+  static String _folderId(String udn, String id) => _id(['c', udn, id]);
+
+  void folderChanged(String udn, String parent) => _changed.add(_folderId(udn, parent));
 
   /// The top level: shown as tabs in Android Auto and CarPlay.
   List<CarNode> roots() => [
@@ -172,7 +179,7 @@ class CarLibrary {
     if (id == library) {
       return [
         for (final s in source.servers)
-          CarNode(_id(['c', s.udn, '0']), s.name,
+          CarNode(_folderId(s.udn, '0'), s.name,
               subtitle: s.via == null ? null : 'via ${s.via}', art: s.icon, placeholder: s.placeholder, browsable: true),
       ];
     }
@@ -183,10 +190,14 @@ class CarLibrary {
     final udn = parts[1], containerId = parts[2];
     final start = page != null && pageSize != null ? page * pageSize : 0;
     final count = pageSize ?? maxItems;
-    if (start >= maxItems) return const [];
+    if (start < 0 || count <= 0 || start >= maxItems) return const [];
     try {
+      final saved = folderShortcuts?.call(udn);
+      if (saved != null && (containerId == '0' || pageSize != null)) {
+        return await _serverMenu(udn, containerId, saved.folders, saved.directory, start, count);
+      }
       final objects = await _listing(udn, containerId, start: start, count: count);
-      return [for (final (i, o) in objects.indexed) ?_node(udn, containerId, o, start + i)];
+      return [for (final (i, o) in objects.indexed) ?_node(udn, containerId, o, start + i, saved?.folders)];
     } on Object {
       // Patchy coverage is the ordinary case at the wheel, and the queries
       // behind these menus time out quietly. An empty list is read as a
@@ -197,6 +208,46 @@ class CarLibrary {
       _retrying ??= Timer.periodic(retryEvery, (_) => retryFailed());
       return [_trouble(id, udn)];
     }
+  }
+
+  /// Both cars open a shortcut as the original folder, so Back returns
+  /// straight to the server. Only folders gain shortcuts, never video playback.
+  Future<List<CarNode>> _serverMenu(
+    String udn, String parent, FolderShortcuts folders, ContentDirectory directory, int start, int count,
+  ) async {
+    final root = await _listing(udn, parent);
+    final links = parent == '0' ? folders.inCar : const <FolderShortcut>[];
+    final direct = FolderShortcuts.promoted(links, root);
+    Future<DidlContainer?> resolve(FolderShortcut link) async {
+      final folder = direct[link.id];
+      if (folder != null) return folder;
+      try {
+        return await FolderShortcuts.resolve(link, directory);
+      } on Object catch (error) {
+        // A missing shortcut must not hide the rest of the library.
+        debugPrint('car: could not resolve a folder shortcut: $error');
+        return null;
+      }
+    }
+
+    final end = min(start + count, maxItems);
+    final rows = <CarNode>[];
+    // Avoid flooding the server with metadata requests for long collections.
+    const batch = 4;
+    for (var i = 0; i < links.length && rows.length < end; i += batch) {
+      final targets = await Future.wait(links.skip(i).take(batch).map(resolve));
+      for (final folder in targets.whereType<DidlContainer>()) {
+        if (folders.showInCar(folder.id)) rows.add(_folder(udn, folder, shortcut: true));
+      }
+    }
+    // Apply Android's page boundaries after promotion. Keep the original
+    // row for track IDs, including repeated occurrences of the same track.
+    for (final (i, o) in root.indexed) {
+      if (rows.length >= end) break;
+      if (o is DidlContainer && direct.containsKey(o.id)) continue;
+      if (_node(udn, parent, o, i, folders) case final node?) rows.add(node);
+    }
+    return rows.skip(start).take(end - start).toList();
   }
 
   /// A folder that wouldn't load, as a row that asks for it again.
@@ -249,7 +300,7 @@ class CarLibrary {
     for (final s in source.servers) {
       final r = await _search(s.udn, q);
       for (final a in r.artists) {
-        out.add(CarNode(_id(['c', s.udn, a.id]), a.title, art: a.albumArt, browsable: true));
+        out.add(CarNode(_folderId(s.udn, a.id), a.title, art: a.albumArt, browsable: true));
       }
       for (final a in r.albums) {
         out.add(CarNode(_id(['a', s.udn, a.id]), a.title,
@@ -344,8 +395,12 @@ class CarLibrary {
   Future<LibrarySearchResult> _search(String udn, String q) async {
     try {
       final r = await source.search(udn, spokenQuery(q));
+      final folders = folderShortcuts?.call(udn)?.folders;
+      bool visible(DidlContainer c) => folders?.showInCar(c.id) ?? true;
       return LibrarySearchResult(
-          artists: r.artists, albums: r.albums.where(_isAudioContainer).toList(), tracks: r.tracks);
+          artists: r.artists.where(visible).toList(),
+          albums: r.albums.where(FolderShortcuts.audioFolder).where(visible).toList(),
+          tracks: r.tracks);
     } on Object {
       // A server without search, or one that's unreachable.
       return LibrarySearchResult.empty;
@@ -366,7 +421,7 @@ class CarLibrary {
   List<CarNode> _history() => [
         for (final e in store.load())
           if (jsonDecode(e) case {'udn': final String udn, 'id': final String id, 'title': final String title} && final m)
-            CarNode(_id(['c', udn, id]), title,
+            CarNode(_folderId(udn, id), title,
                 art: m['art'] is String ? Uri.tryParse(m['art'] as String) : null, browsable: true),
       ];
 
@@ -382,19 +437,16 @@ class CarLibrary {
   static CarNode _track(String id, DidlItem item, {bool current = false}) =>
       CarNode(id, item.title, subtitle: item.artistAndAlbum, art: item.albumArt, playable: true, current: current);
 
-  CarNode? _node(String udn, String parent, DidlObject o, int row) => switch (o) {
-        DidlContainer c when _isAudioContainer(c) => CarNode(_id(['c', udn, c.id]), c.title,
-            subtitle: _credits(c), art: c.albumArt, browsable: true),
+  CarNode _folder(String udn, DidlContainer c, {bool shortcut = false}) => CarNode(_folderId(udn, c.id), c.title,
+      subtitle: _credits(c), art: c.albumArt, browsable: true,
+      placeholder: shortcut ? FolderShortcuts.placeholder(c) : null);
+
+  CarNode? _node(String udn, String parent, DidlObject o, int row, FolderShortcuts? folders) => switch (o) {
+        DidlContainer c when folders?.visible(c) ?? FolderShortcuts.audioFolder(c) => _folder(udn, c),
         DidlItem i when i.isAudio => CarNode(_id(['t', udn, parent, i.id, '$row']), i.title,
             subtitle: _credits(i), art: i.albumArt, playable: true),
         _ => null, // video, pictures, anything else
       };
-
-  /// Folders meant for pictures or video stay out of the car.
-  static bool _isAudioContainer(DidlContainer c) {
-    final cls = c.upnpClass.toLowerCase();
-    return !cls.contains('photo') && !cls.contains('video') && !cls.contains('picture') && !cls.contains('image');
-  }
 
   static String? _credits(DidlObject o) {
     final parts = {o.composer, o.performer}.nonNulls.where((p) => p != o.title);

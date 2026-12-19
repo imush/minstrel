@@ -42,6 +42,7 @@ Future<void> showQueueActions(
   Future<void> Function()? playFromHere,
   VoidCallback? info,
   DidlItem? track,
+  Widget? shortcutActions,
   Widget? playlistActions,
   DidlContainer? playlist,
   bool? pinned,
@@ -105,6 +106,7 @@ Future<void> showQueueActions(
             ),
             const Divider(height: 1),
           ],
+          ?shortcutActions,
           // Only music is kept here: the cache exists so music plays with no
           // network, and a film or a photo neither plays nor belongs in a
           // space set aside for listening.

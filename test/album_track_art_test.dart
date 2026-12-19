@@ -421,7 +421,8 @@ void main() {
     final album = find.widgetWithText(ContainerTile, title);
     final folder = find.widgetWithText(ContainerTile, 'Folder');
     final art = find.descendant(of: album, matching: find.byType(CoverArt));
-    final more = find.descendant(of: album, matching: find.byType(IconButton));
+    final more = find.descendant(of: album, matching: find.widgetWithIcon(IconButton, Icons.more_vert));
+    final car = find.descendant(of: album, matching: find.widgetWithIcon(IconButton, Icons.directions_car_outlined));
     final nextArt = find.descendant(of: find.widgetWithText(ContainerTile, 'Other album'), matching: find.byType(CoverArt));
     final details = find.text('Artist · 1997');
     expect(details, findsNWidgets(3));
@@ -432,6 +433,8 @@ void main() {
       expect(tester.getTopLeft(nextArt).dy - tester.getBottomLeft(art).dy, gap);
       expect(tester.getTopLeft(find.text(title)).dx - tester.getTopRight(art).dx, 12);
       expect(tester.getSize(more).height, greaterThanOrEqualTo(48));
+      expect(tester.getSize(car).shortestSide, greaterThanOrEqualTo(48));
+      expect(tester.getRect(car).right, lessThanOrEqualTo(tester.getRect(more).left));
     }
 
     checkLayout(gap: 16);

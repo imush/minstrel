@@ -155,6 +155,7 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _container(DidlContainer c, IconData placeholder) => ContainerTile(
         container: c,
+        folders: AppServices.instance.folderShortcuts(widget.server),
         placeholder: placeholder,
         onTap: () => _open(c),
         onMore: () => showQueueActions(context,

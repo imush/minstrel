@@ -66,6 +66,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     } else {
       if let list = tabs[id], id != "queue" || tabBar?.selectedTemplate === list { fill(list, id) }
       if id == "queue", let queueList { fill(queueList, id) }
+      if id.hasPrefix("c|"), let interface {
+        for case let list as CPListTemplate in interface.templates where (list.userInfo as? String) == id {
+          fill(list, id)
+        }
+      }
     }
   }
 
@@ -106,6 +111,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
   private func list(for node: CarNode) -> CPListTemplate {
     let list = CPListTemplate(title: node.title, sections: [])
+    list.userInfo = node.id
     list.emptyViewTitleVariants = ["Loading…"]
     return list
   }

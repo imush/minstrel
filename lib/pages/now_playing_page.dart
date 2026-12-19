@@ -14,6 +14,7 @@ import '../widgets/format_chip.dart';
 import '../widgets/output_button.dart';
 import '../widgets/output_picker.dart';
 import '../widgets/playing_track.dart';
+import '../widgets/track_drag.dart';
 import '../widgets/track_info.dart';
 
 class NowPlayingPage extends StatelessWidget {
@@ -657,10 +658,7 @@ class _QueuePage extends StatelessWidget {
         // The current entry stays put even while playback is idle.
         action: current
             ? const SizedBox(width: 48)
-            : ReorderableDragStartListener(
-                index: index,
-                child: const Padding(padding: EdgeInsets.all(12), child: Icon(Icons.drag_handle)),
-              ),
+            : reorderHandle(index, label: 'Move track'),
         onTap: () => player.skipToQueueItem(index),
         onLongPress: entry == null ? null : () => showTrackInfo(context, entry.item, resource: entry.resource),
       ),

@@ -2,6 +2,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show BoxHitTestResult, RenderMetaData;
 
+/// Only the handle starts a reorder. Taps and long presses elsewhere stay with the row.
+Widget reorderHandle(int index, {Key? key, required String label}) => ReorderableDragStartListener(
+  key: key,
+  index: index,
+  child: Padding(padding: const EdgeInsets.all(12), child: Icon(Icons.drag_handle, semanticLabel: label)),
+);
+
 /// The list owns the gesture because scrolling can recycle the original row.
 class TrackRangeSelection {
   final StateSetter _update;

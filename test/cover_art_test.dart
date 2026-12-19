@@ -18,11 +18,13 @@ import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/car/car_library.dart';
 import 'package:minstrel/car/car_services.dart';
 import 'package:minstrel/car/carplay.dart';
+import 'package:minstrel/folder_shortcuts.dart';
 import 'package:minstrel/widgets/cover_art.dart';
 import 'package:minstrel_core/minstrel_core.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'http_binding.dart';
-import 'library_fixtures.dart' show CarTestPlayer, MemoryHistory, didl, track;
+import 'library_fixtures.dart' show CarTestPlayer, MemoryHistory, container, didl, track;
 
 // A 50-pixel blue square. Rendering a frame exercises the real image decoder.
 final _png = base64Decode(
@@ -202,16 +204,29 @@ void main() {
       addTearDown(player.dispose);
       player.loadTracks(didl([track('1', 'First'), track('2', 'Second', artwork: uri)]).cast<DidlItem>());
       player.report(1);
-      final registry = DeviceRegistry(MockClient((_) async => http.Response(
+      final registry = DeviceRegistry(MockClient((request) async {
+        if (request.method == 'POST') {
+          final metadata = request.body.contains('BrowseMetadata');
+          final result = metadata ? container('albums', 'Albums', tags: '<upnp:albumArtURI>$uri</upnp:albumArtURI>') : '';
+          return http.Response('<Envelope><BrowseResponse><Result><![CDATA[${wrapDidlLite(result)}]]></Result>'
+              '<TotalMatches>${metadata ? 1 : 0}</TotalMatches></BrowseResponse></Envelope>', 200);
+        }
+        return http.Response(
           '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
           '<UDN>uuid:music</UDN><friendlyName>Music</friendlyName><iconList>'
           '<icon><mimetype>image/jpeg</mimetype><url>other.jpg</url></icon>'
           '<icon><mimetype>image/png</mimetype><url>icon?key=secret</url></icon></iconList>'
           '<serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType>'
-          '<controlURL>cds</controlURL></service></serviceList></device></root>', 200)));
+          '<controlURL>cds</controlURL></service></serviceList></device></root>', 200);
+      }));
       addTearDown(registry.dispose);
       expect(await registry.setHomeServers('first', 'Home', [uri.resolve('description.xml')]), isEmpty);
       final menus = CarLibrary(RegistrySource(registry), PhonePlayer(player), MemoryHistory());
+      SharedPreferences.setMockInitialValues({});
+      final folders = FolderShortcuts(await SharedPreferences.getInstance(), 'shortcuts');
+      addTearDown(folders.dispose);
+      await folders.save([(id: 'albums', parent: 'p', title: 'Albums')]);
+      menus.folderShortcuts = (udn) => (folders: folders, directory: registry.server(udn)!.contentDirectory);
       final modes = ValueNotifier(false);
       addTearDown(modes.dispose);
       const channel = MethodChannel('org.minstrelplayer/carplay');
@@ -239,6 +254,7 @@ void main() {
       }
 
       final icon = await carImage(CarLibrary.library, 'Music');
+      final shortcut = await carImage((await menus.children(CarLibrary.library)).single.id, 'Albums');
       final car = await carImage(CarLibrary.queue, 'Second');
       expect(requests, isEmpty);
       final serverImage = http.get(icon);
@@ -250,6 +266,7 @@ void main() {
       expect(response.headers['content-type'], startsWith('image/png'));
       expect(response.bodyBytes.take(8), _png.take(8));
       expect((await serverImage).bodyBytes, response.bodyBytes);
+      expect((await http.get(shortcut)).bodyBytes, response.bodyBytes);
       expect(requests, [uri.path]);
       final file = await images().single;
       expect(await playing, file.path);
