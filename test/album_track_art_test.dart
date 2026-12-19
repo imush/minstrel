@@ -450,11 +450,10 @@ void main() {
     expect(details, findsNWidgets(3));
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
-  // Measure the row inside the scrollable, independent of the platform's
-  // transition transform. The scroll offset alone can change after paint.
-  double rowTop(WidgetTester tester, ScrollableState list, Finder row) {
+  // A page transition can move the entire list without changing its offset.
+  Rect rowBounds(WidgetTester tester, ScrollableState list, Finder row) {
     final child = find.descendant(of: find.byWidget(list.widget), matching: row);
-    return tester.renderObject<RenderBox>(child).localToGlobal(Offset.zero, ancestor: list.context.findRenderObject()).dy;
+    return tester.getRect(child);
   }
 
   for (final back in ['button', 'breadcrumb', 'swipe']) {
@@ -468,7 +467,7 @@ void main() {
       await tester.pumpAndSettle();
       final list = Scrollable.of(tester.element(album));
       final offset = list.position.pixels;
-      final top = rowTop(tester, list, album);
+      final bounds = rowBounds(tester, list, album);
       expect(offset, greaterThan(0));
       expect(directory.starts, [0, 100]);
       await tap(tester, 'Album 123');
@@ -480,7 +479,7 @@ void main() {
       void checkFrame() {
         expect(list.position.pixels, closeTo(offset, 0.1));
         expect(list.mounted, isTrue);
-        expect(rowTop(tester, list, album), closeTo(top, 0.1));
+        expect(rowBounds(tester, list, album), rectMoreOrLessEquals(bounds, epsilon: 0.1));
       }
 
       if (back == 'breadcrumb') {
@@ -491,10 +490,16 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text(server.name));
       } else if (back == 'swipe') {
+        final track = find.text('First');
+        final foreground = tester.getRect(track);
         final gesture = await tester.startGesture(const Offset(1, 200));
         await gesture.moveBy(const Offset(40, 0));
         await gesture.moveBy(const Offset(430, 0));
         await tester.pump();
+        checkFrame();
+        expect(tester.getRect(track), foreground);
+        await tester.pump();
+        expect(tester.getRect(track).left, greaterThan(foreground.left));
         checkFrame();
         await gesture.up();
       } else {
@@ -627,8 +632,11 @@ void main() {
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
       } else {
+        if (view == 'playlist') {
+          directory.root.addAll(didl([container('mix', 'Mix', cls: DidlContainer.playlistClass)]));
+        }
         await browse(tester);
-        await tap(tester, 'The album');
+        await tap(tester, view == 'playlist' ? 'Mix' : 'The album');
       }
     }
   }
@@ -729,7 +737,7 @@ void main() {
     }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
-  for (final view in ['album', 'search', 'servers', 'on this device']) {
+  for (final view in ['album', 'playlist', 'search', 'servers', 'on this device']) {
     Future<void> checkReturn(WidgetTester tester, String destination) async {
       addTearDown(() => tester.binding.setSurfaceSize(null));
       queueTracks(directory.tracks.whereType<DidlItem>().take(2));
@@ -747,7 +755,7 @@ void main() {
       await tester.pumpAndSettle();
       final list = Scrollable.of(tester.element(last));
       final offset = list.position.pixels;
-      final top = rowTop(tester, list, last);
+      final bounds = rowBounds(tester, list, last);
       expect(offset, greaterThan(0));
 
       final queue = destination == 'Queue';
@@ -768,11 +776,12 @@ void main() {
       await tester.binding.setSurfaceSize(null);
       list.position.jumpTo(0);
       await tester.pump();
-      await tester.pageBack();
-      for (final delay in [Duration.zero, const Duration(milliseconds: 32)]) {
+      // The list behind the player may still be laying out after the resize.
+      await tester.tap(find.byType(BackButton).hitTestable());
+      for (final delay in [Duration.zero, const Duration(milliseconds: 32), const Duration(milliseconds: 100)]) {
         await tester.pump(delay);
         expect(list.position.pixels, closeTo(offset, 0.1));
-        expect(rowTop(tester, list, last), closeTo(top, 0.1));
+        expect(rowBounds(tester, list, last), rectMoreOrLessEquals(bounds, epsilon: 0.1));
       }
       await tester.pumpAndSettle();
       await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text(queue ? 'Queue' : 'Second')));
@@ -785,8 +794,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(list.position.pixels, closeTo(offset, 0.1));
       expect(Scrollable.of(tester.element(last)), same(list));
-      expect(rowTop(tester, list, last), closeTo(top, 0.1));
-      expect(directory.starts, view == 'album' ? [0, 0] : isEmpty);
+      expect(rowBounds(tester, list, last), rectMoreOrLessEquals(bounds, epsilon: 0.1));
+      expect(directory.starts, view == 'album' || view == 'playlist' ? [0, 0] : isEmpty);
     }
 
     for (final destination in ['Now Playing', 'Queue']) {
@@ -794,6 +803,50 @@ void main() {
           (tester) => checkReturn(tester, destination),
           variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
     }
+  }
+
+  for (final (before, after) in const [
+    (Size(1194, 834), Size(540, 600)),
+    (Size(1194, 834), Size(834, 1194)),
+    (Size(390, 844), Size(844, 390)),
+  ]) {
+    testWidgets('the list is ready before revealing a resized window ($before to $after)', (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(before);
+      queueTracks(directory.tracks.whereType<DidlItem>().take(2));
+      await showSongs(tester, 'album', 50);
+      final title = after.height > before.height ? 'Song 50' : 'Song 20';
+      final row = find.text(title);
+      await tester.scrollUntilVisible(row, 350, scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      final list = Scrollable.of(tester.element(row));
+      final offset = list.position.pixels;
+      expect(offset, greaterThan(0));
+      await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text('First')));
+      await tester.pumpAndSettle();
+      final oldViewport = list.position.viewportDimension;
+      await tester.binding.setSurfaceSize(after);
+      await tester.pumpAndSettle();
+      // Check the hidden list before any pop or transition has begun.
+      expect(find.byType(NowPlayingPage), findsOneWidget);
+      expect(row, findsNothing);
+      expect(list.position.viewportDimension, isNot(oldViewport));
+      final ready = list.position.pixels;
+      expect(ready, closeTo(offset.clamp(0, list.position.maxScrollExtent), 0.1));
+      final bounds = tester.getRect(find.text(title, skipOffstage: false));
+      expect(bounds.overlaps(Offset.zero & after), isTrue);
+      await tester.pageBack();
+      await tester.pump();
+      expect(rowBounds(tester, list, row), rectMoreOrLessEquals(bounds, epsilon: 0.1));
+      expect(list.position.pixels, closeTo(ready, 0.1));
+      for (final ms in [16, 100, 400]) {
+        await tester.pump(Duration(milliseconds: ms));
+        expect(rowBounds(tester, list, row), rectMoreOrLessEquals(bounds, epsilon: 0.1));
+      }
+      await tester.pumpAndSettle();
+      expect(rowBounds(tester, list, row), rectMoreOrLessEquals(bounds, epsilon: 0.1));
+      expect(directory.starts, [0, 0]);
+    }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
   }
 
   testWidgets('returning from Queue via Now Playing keeps a short album in place across a mini player gap', (tester) async {
@@ -821,10 +874,13 @@ void main() {
     final height = tester.getSize(lastTile).height;
     await tester.tap(find.descendant(of: find.byType(MiniPlayer), matching: find.text('Song 1')));
     await tester.pumpAndSettle();
+    final controls = find.byType(PlaybackControls);
+    final bounds = tester.getRect(controls);
     await tester.tap(find.byTooltip('Queue'));
     await tester.pumpAndSettle();
     expect(tester.getSize(lastTile).height, height);
-    await tester.pageBack();
+    await startBackTransition(tester);
+    expect(tester.getRect(controls), rectMoreOrLessEquals(bounds, epsilon: 0.1));
     await tester.pumpAndSettle();
     await startBackTransition(tester);
     player.mediaItem.add(null);
@@ -1292,6 +1348,18 @@ void main() {
     expect(find.byIcon(Icons.drag_handle), findsNWidgets(2));
     expect(find.descendant(of: active, matching: find.byIcon(Icons.drag_handle)), findsNothing);
     expect(tester.getSize(find.byType(ReorderableDragStartListener).first), const Size(48, 40));
+
+    final queued = tester.getRect(row(3));
+    await tester.longPress(row(3));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    expect(tester.getRect(row(3)), queued);
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(tester.getRect(row(3)), queued);
 
     await services.trackArtwork.setEnabled(true);
     await tester.pumpAndSettle();

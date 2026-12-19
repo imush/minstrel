@@ -11,6 +11,7 @@ import '../playback/renderer_output.dart';
 import '../playback/system_volume.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/format_chip.dart';
+import '../widgets/library_page_route.dart';
 import '../widgets/output_button.dart';
 import '../widgets/output_picker.dart';
 import '../widgets/playing_track.dart';
@@ -165,7 +166,7 @@ class QueueButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    void push(Widget page) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page));
+    void push(Widget page) => Navigator.push(context, LibraryPageRoute<void>(builder: (_) => page));
     void open() => (onOpen ?? push)(const _QueuePage());
     const icon = Icon(Icons.queue_music);
     if (!showLabel) return IconButton(tooltip: 'Queue', icon: icon, onPressed: open);

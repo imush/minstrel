@@ -6,6 +6,7 @@ import 'package:minstrel_core/minstrel_core.dart';
 
 import '../app_services.dart';
 import '../pages/playlist_editor.dart';
+import 'library_page_route.dart';
 import 'playing_track.dart';
 import 'track_drag.dart';
 
@@ -78,7 +79,7 @@ Widget? serverPlaylistMenu(BuildContext context, MediaServer server, DidlContain
           names.contains(ContentDirectory.updatePlaylistAction) || names.contains(ContentDirectory.deletePlaylistAction),
       icon: Icons.edit_outlined, label: 'Edit playlist',
       open: (names) async {
-        final result = await Navigator.push<PlaylistEditResult>(context, MaterialPageRoute(
+        final result = await Navigator.push<PlaylistEditResult>(context, LibraryPageRoute(
           builder: (_) => PlaylistEditor(playlist: playlist, directory: directory, actions: names),
         ));
         if (result == PlaylistEditResult.deleted) onRemoved?.call();

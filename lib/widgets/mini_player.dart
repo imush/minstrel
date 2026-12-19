@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../app_services.dart';
 import '../pages/now_playing_page.dart';
 import 'cover_art.dart';
+import 'library_page_route.dart';
 import 'output_button.dart';
 import 'scrolling_text.dart';
 
@@ -13,44 +14,29 @@ Future<void> pushKeepingScrollPosition(BuildContext context, Widget page,
   final controller = PrimaryScrollController.maybeOf(context);
   final original = controller?.positions.singleOrNull;
   final offset = original?.pixels;
-  final navigator = Navigator.of(context);
-  final route = MaterialPageRoute<void>(builder: (_) => page);
-  final popped = navigator.push(route);
-  if (controller == null || offset == null) return popped;
+  final viewport = original != null && original.hasViewportDimension ? original.viewportDimension : null;
 
-  // Restore before the first frame of the reverse transition. An interactive
-  // Back gesture reveals the previous page even before the pop is committed.
-  final gesture = navigator.userGestureInProgressNotifier;
-  void restore({bool settled = false}) {
-    if (!context.mounted || !(sameList?.call() ?? controller.positions.contains(original))) return;
+  bool restore({required bool beforeLayout}) {
+    if (controller == null || offset == null) return false;
+    if (!context.mounted || !(sameList?.call() ?? controller.positions.contains(original))) return false;
     final position = controller.positions.singleOrNull;
-    if (position == null || !position.hasContentDimensions) return;
-    // A covered list can still report the old viewport. Let the incoming
-    // layout apply the new scroll bounds before clamping the saved offset.
-    final target = settled ? offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble() : offset;
-    if (position.pixels != target) position.jumpTo(target);
+    if (position == null || !position.hasContentDimensions) return false;
+    // At the original size the saved offset is more accurate than a lazy
+    // list's estimate. A taller viewport may already be at its new end.
+    final target = beforeLayout && position.viewportDimension == viewport
+        ? offset
+        : offset.clamp(position.minScrollExtent, position.maxScrollExtent).toDouble();
+    if (position.pixels == target) return false;
+    position.jumpTo(target);
+    return true;
   }
 
-  void preview() {
-    if (gesture.value && route.isCurrent) restore();
-  }
-
-  void onTransition(AnimationStatus status) {
-    if (status == AnimationStatus.reverse) restore();
-  }
-
-  final animation = route.animation!;
-  gesture.addListener(preview);
-  animation.addStatusListener(onTransition);
-  try {
-    await popped;
-  } finally {
-    gesture.removeListener(preview);
-    animation.removeStatusListener(onTransition);
-  }
+  final route = LibraryPageRoute<void>(builder: (_) => page, restoreScroll: restore);
+  await Navigator.of(context).push(route);
+  if (controller == null || offset == null) return;
   await route.completed;
   // A resize or a change to the mini player can alter the available range.
-  if (context.mounted && ModalRoute.isCurrentOf(context) == true) restore(settled: true);
+  if (context.mounted && ModalRoute.isCurrentOf(context) == true) restore(beforeLayout: false);
 }
 
 /// Compact player shown under every page while something is queued.
