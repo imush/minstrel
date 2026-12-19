@@ -146,7 +146,7 @@ class NowPlayingPage extends StatelessWidget {
                 }
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [Expanded(child: cover), ...details, output],
+                  children: [Expanded(child: cover), ...details, const SizedBox(height: 12), output],
                 );
               },
             ),

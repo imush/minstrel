@@ -1229,7 +1229,7 @@ void main() {
     expect(find.byType(NowPlayingPage), findsNothing);
   });
 
-  testWidgets('a speaker volume and its number stay on screen in landscape', (tester) async {
+  testWidgets('Now Playing keeps volume visible and separates the controls from the output', (tester) async {
     final player = services.player;
     final phone = player.output;
     queueItem(const MediaItem(
@@ -1257,12 +1257,22 @@ void main() {
     expect(tester.getRect(number).bottom, lessThanOrEqualTo(390));
     expect(tester.getRect(volume).bottom, lessThanOrEqualTo(390));
 
-    await tester.binding.setSurfaceSize(const Size(390, 844)); // upright
-    await tester.pump();
-    expect(tester.getRect(number).bottom, lessThanOrEqualTo(844));
-    expect(tester.getRect(volume).bottom, lessThanOrEqualTo(844));
-    expect(tester.getRect(find.byType(CoverArt)).width, greaterThan(200));
-  });
+    final modes = services.shuffleAndRepeat;
+    final previous = modes.value;
+    addTearDown(() => modes.setEnabled(previous));
+    for (final (size, showModes) in const [(Size(390, 844), false), (Size(1194, 834), true)]) {
+      await modes.setEnabled(showModes);
+      await tester.binding.setSurfaceSize(size);
+      await tester.pump();
+      expect(tester.getRect(number).bottom, lessThanOrEqualTo(size.height));
+      expect(tester.getRect(volume).bottom, lessThanOrEqualTo(size.height));
+      expect(tester.getRect(find.byType(CoverArt)).width, greaterThan(200));
+      final controls = tester.getRect(find.byType(PlaybackControls));
+      for (final chip in [find.byType(Chip), find.byType(ActionChip)]) {
+        expect(tester.getRect(chip).top - controls.bottom, greaterThanOrEqualTo(12));
+      }
+    }
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   testWidgets('queue follows the exact occurrence and artwork preference during playback', (tester) async {
     final player = services.player;
