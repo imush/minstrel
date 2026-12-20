@@ -53,6 +53,12 @@ mixin AppPreferences {
   late final trackArtwork = BoolPreference(prefs, 'showTrackArtwork');
   late final trackListChanges = Listenable.merge([trackArtwork, trackDetails.changes]);
   late final playFromHereOnTap = BoolPreference(prefs, 'playFromHereOnTap');
+  late final playFromHereEverywhere = BoolPreference(prefs, 'playFromHereEverywhere');
+  late final playFromHereWraps = BoolPreference(prefs, 'playFromHereWraps');
+
+  /// CarPlay and Android Auto follow [playFromHereOnTap] alone. On the
+  /// phone a tap plays one track unless the option covers the phone too.
+  bool get playFromHereOnPhone => playFromHereOnTap.value && playFromHereEverywhere.value;
   late final shuffleAndRepeat = BoolPreference(prefs, 'shuffleAndRepeat');
   late final preloadCellular = BoolPreference(prefs, _cellularKey);
   late final parallelDownloads = BoolPreference(prefs, 'parallelDownloads');
@@ -60,7 +66,7 @@ mixin AppPreferences {
   /// Older installs already have a cache budget, even if the user never
   /// touched a switch. Leave their implicit choices alone on upgrade.
   Future<void> applyFirstRunDefaults({required bool mobile}) async {
-    if (prefs.getKeys().isNotEmpty) return;
+    if (prefs.getKeys().isNotEmpty) return _keepPlayFromHere();
     for (final option in [
       if (mobile) BoolPreference(prefs, _mobileDefaultsKey),
       trackArtwork,
@@ -74,7 +80,29 @@ mixin AppPreferences {
         debugPrint('Could not save a first-run setting: $error');
       }
     }
+    // Saved as an explicit choice, so a restart before the welcome screen
+    // doesn't take this install for an upgrade.
+    try {
+      await playFromHereEverywhere.setEnabled(false);
+    } on Exception catch (error) {
+      debugPrint('Could not save a first-run setting: $error');
+    }
   }
+
+  /// Before 1.2.44 a car tap always played on from the tapped track, and
+  /// the option only changed the phone. Keep the car as it was, playing the
+  /// whole list, and let a tap on the phone play one track.
+  Future<void> _keepPlayFromHere() async {
+    if (prefs.containsKey(playFromHereEverywhere.key)) return;
+    try {
+      await playFromHereOnTap.setEnabled(true);
+      await playFromHereWraps.setEnabled(true);
+      await playFromHereEverywhere.setEnabled(false);
+    } on Exception catch (error) {
+      debugPrint('Could not keep Play from here on tap: $error');
+    }
+  }
+
 
   // The car can start the app before the phone screen is ever opened.
   // An explicit Wi-Fi-only choice also completes the welcome screen.
@@ -88,6 +116,8 @@ mixin AppPreferences {
     await trackArtwork.applyDefault(!classical);
     await shuffleAndRepeat.applyDefault(!classical);
     await trackDetails.setClassicalCredits(classical);
+    await playFromHereEverywhere.applyDefault(!classical);
+    await playFromHereWraps.applyDefault(!classical);
     await preloadCellular.setEnabled(cellular);
   }
 
@@ -230,6 +260,7 @@ class AppServices with AppPreferences {
     final mobile = Platform.isIOS || Platform.isAndroid;
     await instance.applyFirstRunDefaults(mobile: mobile);
     car.playFromHereOnTap = instance.playFromHereOnTap;
+    car.playFromHereWraps = instance.playFromHereWraps;
     instance.carCache = carCache;
     instance.homes.proxy.compression = prefs.getString(_compressionKey);
     player.relay = instance.relay;

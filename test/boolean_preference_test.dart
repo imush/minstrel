@@ -23,11 +23,14 @@ void main() {
     expect(settings.trackDetails.selected.map((field) => field.label), ['Artist', 'Album']);
     expect(settings.shuffleAndRepeat.value, isTrue);
     expect(settings.playFromHereOnTap.value, isTrue);
+    expect(settings.playFromHereEverywhere.value, isFalse, reason: 'the car only until the welcome screen says otherwise');
+    expect(settings.playFromHereWraps.value, isFalse);
     expect(settings.shouldShowWelcome, isTrue);
     expect(settings.preloadCellular.value, isFalse);
     expect(settings.preloadTracks, 3);
     expect(prefs.getKeys(), {
       'mobilePlaybackDefaults', 'showTrackArtwork', 'showTrackDetails', 'shuffleAndRepeat', 'playFromHereOnTap',
+      'playFromHereEverywhere',
     });
 
     await settings.trackArtwork.setEnabled(false);
@@ -51,8 +54,39 @@ void main() {
     expect(settings.trackArtwork.value, isFalse);
     expect(settings.trackDetails.enabled.value, isFalse);
     expect(settings.shuffleAndRepeat.value, isFalse);
-    expect(settings.playFromHereOnTap.value, isFalse);
-    expect(prefs.getKeys(), {'cacheBudget'});
+    // Only the car keeps playing on from a tapped track, as it always did.
+    expect(settings.playFromHereOnTap.value, isTrue);
+    expect(settings.playFromHereEverywhere.value, isFalse);
+    expect(prefs.getKeys(), {'cacheBudget', 'playFromHereOnTap', 'playFromHereWraps', 'playFromHereEverywhere'});
+  });
+
+  for (final on in [true, false]) {
+    test('an upgrade turns Play from here on tap on in the car only, wrapping (was $on)', () async {
+      SharedPreferences.setMockInitialValues({'playFromHereOnTap': on, 'cacheBudget': 1});
+      final prefs = await SharedPreferences.getInstance();
+      final settings = _Preferences(prefs);
+      await settings.applyFirstRunDefaults(mobile: true);
+      expect(settings.playFromHereOnTap.value, isTrue);
+      expect(settings.playFromHereEverywhere.value, isFalse);
+      expect(settings.playFromHereWraps.value, isTrue);
+      // A later change in Settings stays.
+      await settings.playFromHereOnTap.setEnabled(false);
+      await prefs.reload();
+      final restarted = _Preferences(prefs);
+      await restarted.applyFirstRunDefaults(mobile: true);
+      expect(restarted.playFromHereOnTap.value, isFalse);
+    });
+  }
+
+  test('a fresh install restarted before the welcome screen is not taken for an upgrade', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    await _Preferences(prefs).applyFirstRunDefaults(mobile: false);
+    await prefs.reload();
+    final restarted = _Preferences(prefs);
+    await restarted.applyFirstRunDefaults(mobile: false);
+    expect(restarted.playFromHereEverywhere.value, isFalse);
+    expect(restarted.playFromHereWraps.value, isFalse);
   });
 
   test('a desktop install does not offer cellular downloads', () async {
@@ -86,6 +120,8 @@ void main() {
           classical ? ['Composer', 'Artist'] : ['Artist', 'Album']);
       expect(restarted.shuffleAndRepeat.value, !classical);
       expect(restarted.playFromHereOnTap.value, isTrue);
+      expect(restarted.playFromHereEverywhere.value, !classical);
+      expect(restarted.playFromHereWraps.value, !classical);
       expect(restarted.serverPlaylists.value, isFalse);
       expect(restarted.parallelDownloads.value, isFalse);
     });

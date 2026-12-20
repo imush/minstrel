@@ -137,11 +137,7 @@ class _SettingsPageState extends State<SettingsPage> {
           SecondLineSettings(albums: _app.albumDetails, tracks: _app.trackDetails),
           const Divider(),
           const ListTile(title: Text('Optional features'), dense: true),
-          PreferenceSwitch(
-            preference: _app.playFromHereOnTap,
-            title: 'Play from here on tap',
-            subtitle: 'Tap a track to queue the whole list and start there. Use Previous or Next to move through it.',
-          ),
+          _PlayFromHereSettings(app: _app),
           PreferenceSwitch(
             preference: _app.shuffleAndRepeat,
             title: 'Shuffle and repeat',
@@ -564,5 +560,52 @@ class AppVersion extends StatelessWidget {
             style: Theme.of(context).textTheme.bodySmall,
           ),
         ),
+      );
+}
+
+/// The two choices only matter, and only show, while the option is on.
+class _PlayFromHereSettings extends StatelessWidget {
+  final AppServices app;
+
+  const _PlayFromHereSettings({required this.app});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: Listenable.merge([app.playFromHereOnTap, app.playFromHereEverywhere, app.playFromHereWraps]),
+        builder: (context, _) {
+          Widget choice<T>(String title, T group, List<(T, String, String)> options, Future<void> Function(T) save) =>
+              Padding(
+                padding: const EdgeInsetsDirectional.only(start: 16),
+                child: RadioGroup<T>(
+                  groupValue: group,
+                  onChanged: (value) {
+                    if (value != null) saveSetting(context, save(value));
+                  },
+                  child: Column(children: [
+                    ListTile(title: Text(title), dense: true),
+                    for (final (value, label, detail) in options)
+                      RadioListTile<T>(value: value, title: Text(label), subtitle: Text(detail)),
+                  ]),
+                ),
+              );
+
+          return Column(children: [
+            PreferenceSwitch(
+              preference: app.playFromHereOnTap,
+              title: 'Play from here on tap',
+              subtitle: 'Tap a track to play it and the rest of the list. Use Previous or Next to move through it.',
+            ),
+            if (app.playFromHereOnTap.value) ...[
+              choice('Where', app.playFromHereEverywhere.value, const [
+                (false, 'In the car only', 'CarPlay and Android Auto. On the phone, a tap plays just that track.'),
+                (true, 'Everywhere', 'In the car and on the phone'),
+              ], app.playFromHereEverywhere.setEnabled),
+              choice('How far', app.playFromHereWraps.value, const [
+                (false, 'To the end of the list', 'Stops after the last track'),
+                (true, 'The whole list', 'After the last track, continues from the first up to the one you tapped'),
+              ], app.playFromHereWraps.setEnabled),
+            ],
+          ]);
+        },
       );
 }

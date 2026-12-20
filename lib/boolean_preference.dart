@@ -9,6 +9,8 @@ class BoolPreference extends ValueNotifier<bool> {
 
   BoolPreference(this._prefs, this._key, {bool defaultValue = false}) : super(_prefs.getBool(_key) ?? defaultValue);
 
+  String get key => _key;
+
   /// A preset can leave an implicit default alone. An explicit choice must
   /// still be saved even if its value happens to match the default.
   Future<void> applyDefault(bool enabled) async {

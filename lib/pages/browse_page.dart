@@ -7,6 +7,7 @@ import '../app_services.dart';
 import '../boolean_preference.dart';
 import '../playback/audio_handler.dart';
 import '../playback/output.dart';
+import '../playback/tap_queue.dart';
 import '../widgets/cover_art.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/output_button.dart';
@@ -220,7 +221,8 @@ class _BrowsePageState extends State<BrowsePage> {
     final at = mounted && _listId == listId ? items.indexOf(item) : -1;
     if (at < 0) return (const <DidlItem>[], -1);
     // Explicit "from here" actions still use only this track and the rest.
-    return wholeList || at == 0 ? (items, at) : (items.sublist(at), 0);
+    if (wholeList) return tapQueue(items, at, wrap: AppServices.instance.playFromHereWraps.value);
+    return at == 0 ? (items, at) : (items.sublist(at), 0);
   }
 
   Future<void> _start(List<DidlItem> items, [int start = 0]) async {
@@ -427,7 +429,7 @@ class _BrowsePageState extends State<BrowsePage> {
                         // is a job for a player built for video.
                         enabled: item.isAudio,
                         showArtwork: trackArtwork,
-                        onTap: () => AppServices.instance.playFromHereOnTap.value
+                        onTap: () => AppServices.instance.playFromHereOnPhone
                             ? _playFromHere(item, wholeList: true)
                             : _start([item]),
                         onMore: () => showQueueActions(context,
@@ -451,10 +453,12 @@ class _BrowsePageState extends State<BrowsePage> {
 }
 
 /// A tap in an already loaded list keeps its order and exact occurrence.
-Future<bool> playTappedTrack(BuildContext context, List<DidlItem> items, int index) =>
-    AppServices.instance.playFromHereOnTap.value
-        ? playTracks(context, items, index)
-        : playTracks(context, [items[index]], 0);
+Future<bool> playTappedTrack(BuildContext context, List<DidlItem> items, int index) {
+  final app = AppServices.instance;
+  if (!app.playFromHereOnPhone) return playTracks(context, [items[index]], 0);
+  final (queue, start) = tapQueue(items, index, wrap: app.playFromHereWraps.value);
+  return playTracks(context, queue, start);
+}
 
 /// Plays [items] from [start], reporting a player out of reach or tracks it
 /// can't play. Returns whether playback started.

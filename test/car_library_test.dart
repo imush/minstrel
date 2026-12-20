@@ -217,12 +217,17 @@ void main() {
                 .single
                 .id));
     await car.play(album[1].id);
-    expect(player.played, ['Andante molto mosso', 'Allegro']);
+    expect(player.played, ['Andante molto mosso'], reason: 'with the option off, a tap plays one track');
     expect(player.start, 0);
     wholeList.value = true;
     await car.play(album[1].id);
     expect(player.played, album.map((t) => t.title));
     expect(player.start, 1);
+    car.playFromHereWraps = ValueNotifier(true);
+    await car.play(album[1].id);
+    expect(player.played, ['Andante molto mosso', 'Allegro', album.first.title]);
+    expect(player.start, 0);
+    car.playFromHereWraps = null;
 
     expect(car.roots().map((n) => n.id), [CarLibrary.history, CarLibrary.library, CarLibrary.queue]);
     final recent = await car.children(CarLibrary.history);

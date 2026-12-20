@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show ValueListenable, listEquals, visib
 import 'package:flutter/widgets.dart' show IconData;
 import 'package:minstrel_core/minstrel_core.dart';
 
+import '../playback/tap_queue.dart';
+
 /// One entry in the car's menus: a folder to open, a track to play, or both.
 class CarNode {
   final String id;
@@ -95,6 +97,7 @@ class CarLibrary {
   final CarPlayer player;
   final CarHistoryStore store;
   ValueListenable<bool>? playFromHereOnTap;
+  ValueListenable<bool>? playFromHereWraps;
 
   CarLibrary(this.source, this.player, this.store) {
     var servers = source.servers;
@@ -283,10 +286,11 @@ class CarLibrary {
             ? tracks.indexOf(selected)
             : tracks.indexWhere((t) => t.id == item);
         if (at < 0) return;
-        if (playFromHereOnTap?.value == true || at == 0) {
-          await player.playItems(tracks, at);
+        if (playFromHereOnTap?.value == true) {
+          final (queue, start) = tapQueue(tracks, at, wrap: playFromHereWraps?.value == true);
+          await player.playItems(queue, start);
         } else {
-          await player.playItems(tracks.sublist(at), 0);
+          await player.playItems([tracks[at]], 0);
         }
         await _remember(udn, parent, tracks[at]);
       // A found track plays alone: search results are an unrelated mix,

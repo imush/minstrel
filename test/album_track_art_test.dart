@@ -261,9 +261,15 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> enableFromHere() async {
+  Future<void> enableFromHere({bool wrap = false}) async {
     await services.playFromHereOnTap.setEnabled(true);
-    addTearDown(() => services.playFromHereOnTap.setEnabled(false));
+    await services.playFromHereEverywhere.setEnabled(true);
+    await services.playFromHereWraps.setEnabled(wrap);
+    addTearDown(() async {
+      await services.playFromHereOnTap.setEnabled(false);
+      await services.playFromHereEverywhere.setEnabled(false);
+      await services.playFromHereWraps.setEnabled(false);
+    });
   }
 
   testWidgets('waiting is quiet and a retry allows browsing and Cancel with an empty queue', (tester) async {
@@ -322,6 +328,33 @@ void main() {
     await tap(tester, 'Third');
     expect(requests.last.$1, ['First', 'Second', 'Third']);
     expect(requests.map((r) => r.$2), [0, 1, 0, 0, 2]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('a tap plays one track on the phone while the option covers the car only', (tester) async {
+    await browse(tester);
+    await tap(tester, 'The album');
+    final requests = services.player.requests;
+    await services.playFromHereOnTap.setEnabled(true);
+    addTearDown(() => services.playFromHereOnTap.setEnabled(false));
+    expect(services.playFromHereEverywhere.value, isFalse);
+    await tap(tester, 'Second');
+    expect(requests.last.$1, ['Second']);
+  }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('wrapping plays the whole list once, starting at the tapped track', (tester) async {
+    await browse(tester);
+    await tap(tester, 'The album');
+    final requests = services.player.requests;
+    await enableFromHere(wrap: true);
+    await tap(tester, 'Second');
+    expect(requests.last.$1, ['Second', 'Third', 'First']);
+    expect(requests.last.$2, 0);
+    await tap(tester, 'First');
+    expect(requests.last.$1, ['First', 'Second', 'Third']);
+    await tester.longPress(find.text('Second'));
+    await tester.pumpAndSettle();
+    await tap(tester, 'Play from here');
+    expect(requests.last.$1, ['Second', 'Third'], reason: 'the explicit action never wraps');
   }, variant: const TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
   for (final fail in [false, true]) {
