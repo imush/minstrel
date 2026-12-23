@@ -18,6 +18,10 @@ void main() {
     expect(fastScrollKey('10cc'), '#10CC');
     expect(fastScrollKey('Čajkovskij'), 'CAJKOVSKIJ');
     expect(fastScrollKey(''), '#');
+    // Scripts without letter case keep their letters, as CarPlay groups them.
+    for (final name in ['Ωmega', 'Яблоко', 'Արամ', 'אביב', 'بحر', 'कमल', 'กา', '가을', 'あさ', '中文']) {
+      expect(fastScrollKey(name), name.toUpperCase(), reason: name);
+    }
   });
 
   Widget app({required bool enabled, VoidCallback? onDragStart}) {

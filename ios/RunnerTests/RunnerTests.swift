@@ -74,16 +74,30 @@ final class RunnerTests: XCTestCase {
     }
     XCTAssertEqual(mixed.last?.script, "Cyrillic")
 
-    // More alphabets than tiles: the last tile holds the rest.
-    let starts = ["A", "Ω", "Б", "Ա", "א", "ب", "क", "ก", "가", "中"]
+    // More alphabets than tiles: the last tile holds the rest. The keys are
+    // what Dart's fastScrollKey sends: uncased letters stay letters.
+    let starts = ["A", "Ω", "Б", "Ա", "א", "ب", "क", "ก", "가", "あ", "中"]
     let scripts = directory(starts.flatMap { start in (0..<20).map { "\(start)\($0)" } })
     let tiles = scripts.groups(limits(), slots: 8)
     XCTAssertEqual(tiles.count, 8)
+    XCTAssertEqual(tiles.map(\.script), [nil, "Greek", "Cyrillic", "Armenian", "Hebrew", "Arabic", "Devanagari", nil])
     XCTAssertEqual(tiles.last?.label, "More")
-    XCTAssertEqual(tiles.last?.rows.count, 60)
+    XCTAssertEqual(tiles.last?.rows.count, 80)
     for group in tiles.dropLast() {
       XCTAssertEqual(Set(group.rows.map { CarPlayDirectory.scriptID($0.indexKey!) }).count, 1, group.label)
     }
+    // Kana and Han are separate alphabets, and all of Han is one.
+    XCTAssertNotEqual(CarPlayDirectory.scriptID("あ"), CarPlayDirectory.scriptID("中"))
+    XCTAssertEqual(CarPlayDirectory.scriptID("一"), CarPlayDirectory.scriptID("龍"))
+  }
+
+  func testNumberedPagesNameNoAlphabet() {
+    let node = CarNode(["id": "c|server|mixed", "title": "Mixed"])!
+    let folder = CarNode(["id": "0", "title": "Яблоко", "browsable": true, "indexKey": "ЯБЛОКО"])!
+    let tracks = (1..<30).map { CarNode(["id": "\($0)", "title": "Track \($0)", "playable": true])! }
+    let pages = CarPlayDirectory(node: node, rows: [folder] + tracks).groups(limits(12), slots: 8)
+    XCTAssertFalse(pages.isEmpty)
+    XCTAssertTrue(pages.allSatisfy { $0.script == nil }, pages.map(\.label).joined(separator: " "))
   }
 
   func testLimitFollowsTheCarWithoutOverwritingThePreference() {

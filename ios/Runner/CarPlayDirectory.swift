@@ -65,9 +65,10 @@ struct CarPlayDirectory {
     let label: String
     let rows: ArraySlice<CarNode>
 
-    /// The alphabet of a non-Latin group, such as Cyrillic, whose letters
-    /// (А–С) can look Latin. Groups never mix alphabets.
-    var script: String? { rows.first?.indexKey.flatMap(CarPlayDirectory.scriptName) }
+    /// The alphabet of a non-Latin letter range, such as Cyrillic, whose
+    /// letters (А–С) can look Latin. Set only on ranges in one alphabet;
+    /// numbered pages and More stay neutral.
+    var script: String? = nil
 
     /// The label with its alphabet, as titles show it: "Cyrillic А–С".
     var name: String { script.map { "\($0) \(label)" } ?? label }
@@ -139,7 +140,7 @@ struct CarPlayDirectory {
       let prefix = sorted[start].indexKey!.prefix(length)
       var end = start + 1
       while end < sorted.endIndex, sorted[end].indexKey!.prefix(length) == prefix { end += 1 }
-      letters.append(Group(label: String(prefix), rows: sorted[start..<end]))
+      letters.append(Group(label: String(prefix), rows: sorted[start..<end], script: Self.scriptName(String(prefix))))
       start = end
     }
 
@@ -201,17 +202,30 @@ struct CarPlayDirectory {
     guard let scalar = key.unicodeScalars.first else { return 0 }
     let value = Int(scalar.value)
     if value < 0x370 { return 0 }
-    for (i, range) in scriptRanges.enumerated() where range.contains(value) { return i + 1 }
+    for (i, script) in scripts.enumerated() where script.ranges.contains(where: { $0.contains(value) }) {
+      return i + 1
+    }
     return 0x10000 + (value >> 8)
   }
 
   static func scriptName(_ key: String) -> String? {
     let id = scriptID(key)
-    return id > 0 && id <= scriptNames.count ? scriptNames[id - 1] : nil
+    return id > 0 && id <= scripts.count ? scripts[id - 1].name : nil
   }
 
-  private static let scriptRanges = [0x370...0x3FF, 0x400...0x52F, 0x530...0x58F, 0x590...0x5FF, 0x600...0x6FF]
-  private static let scriptNames = ["Greek", "Cyrillic", "Armenian", "Hebrew", "Arabic"]
+  /// Han spans several Unicode blocks; listing it keeps it one alphabet.
+  private static let scripts: [(name: String, ranges: [ClosedRange<Int>])] = [
+    ("Greek", [0x370...0x3FF, 0x1F00...0x1FFF]),
+    ("Cyrillic", [0x400...0x52F]),
+    ("Armenian", [0x530...0x58F]),
+    ("Hebrew", [0x590...0x5FF]),
+    ("Arabic", [0x600...0x6FF, 0x750...0x77F]),
+    ("Devanagari", [0x900...0x97F]),
+    ("Thai", [0xE00...0xE7F]),
+    ("Hangul", [0x1100...0x11FF, 0x3130...0x318F, 0xAC00...0xD7AF]),
+    ("Kana", [0x3040...0x30FF]),
+    ("Han", [0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x2FFFF]),
+  ]
 
   /// Combine adjacent letters without splitting one that already fits.
   private func pack(_ groups: [Group], in sorted: ArraySlice<CarNode>, limit: Int) -> [Group] {
@@ -243,8 +257,9 @@ struct CarPlayDirectory {
     if groups.count == 1 { return first }
     let left = first.rows.first!.indexKey!, right = last.rows.last!.indexKey!
     let width = left.commonPrefix(with: right).count + 1
+    let script = groups.allSatisfy { $0.script == first.script } ? first.script : nil
     return Group(label: "\(left.prefix(width))–\(right.prefix(width))",
-                 rows: sorted[first.rows.startIndex..<last.rows.endIndex])
+                 rows: sorted[first.rows.startIndex..<last.rows.endIndex], script: script)
   }
 
   private func numbered(_ rows: ArraySlice<CarNode>, limit: Int, slots: Int) -> [Group] {

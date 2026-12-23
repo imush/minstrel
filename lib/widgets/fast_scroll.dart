@@ -18,7 +18,9 @@ String fastScrollKey(String title) {
       continue;
     }
     final key = folded.substring(start).toUpperCase();
-    return c.toUpperCase() == c.toLowerCase() ? '#$key' : key;
+    // Any letter, cased or not (Hebrew, Arabic, Hangul, Han), starts its
+    // own key; # is for digits and symbols.
+    return RegExp(r'\p{L}', unicode: true).hasMatch(c) ? key : '#$key';
   }
   return '#';
 }

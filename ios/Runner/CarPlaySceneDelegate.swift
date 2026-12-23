@@ -354,10 +354,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     guard interface?.topTemplate === template, let screen = template.userInfo as? FolderScreen else { return }
     if screen.stale {
       open(screen.directory.node, from: template, replacing: screen)
-    } else if screen.limits != limits,
-              screen.directory.offersFilter(screen.limits) || screen.directory.offersFilter(limits) {
+    } else if screen.limits != limits, screen.limits.maximum != limits.maximum
+                || screen.directory.offersFilter(screen.limits) || screen.directory.offersFilter(limits) {
+      // The car's own cap can hide rows, so a change to it always rebuilds.
       // A short menu, such as a server's top level, looks the same at any
-      // limit: rebuilding it would only cost a pop and a push.
+      // chosen limit: rebuilding it for that would only cost a pop and a push.
       let directory = screen.directory
       replace(screen, with: directory.showingList ? directory.applying(.back) : directory)
     }
