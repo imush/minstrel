@@ -240,10 +240,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
       template = list
     } else {
       let buttons = groups.map { group in
-        let button = CPGridButton(titleVariants: ["\(group.rows.count)"], image: tile(group.label)) { _ in
+        // Cyrillic А–С looks like Latin A–C; say which alphabet it is.
+        let count = "\(group.rows.count)"
+        let titles = group.script.map { ["\($0) · \(count)", count] } ?? [count]
+        let button = CPGridButton(titleVariants: titles, image: tile(group.label)) { _ in
           change(.select(group))
         }
-        button.accessibilityLabel = "\(group.label), \(group.rows.count)"
+        button.accessibilityLabel = "\(group.name), \(group.rows.count)"
         return button
       }
       let grid = CPGridTemplate(title: directory.title, gridButtons: buttons)

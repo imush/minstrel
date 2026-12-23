@@ -7,6 +7,12 @@ final class RunnerTests: XCTestCase {
   private let suite = "CarPlayTests.\(UUID().uuidString)"
   private lazy var defaults = UserDefaults(suiteName: suite)!
 
+  /// The tests are written for a limit of 100; the default follows the car.
+  override func setUp() {
+    super.setUp()
+    CarPlayLimits(maximum: 500, defaults: defaults).save(CarPlayLimits.standard, defaults: defaults)
+  }
+
   override func tearDown() {
     defaults.removePersistentDomain(forName: suite)
     super.tearDown()
@@ -47,17 +53,57 @@ final class RunnerTests: XCTestCase {
     XCTAssertEqual(reset.groups(limits(), slots: 8).map(\.rows.count), [256, 290])
   }
 
+  func testGroupsNeverCrossAlphabets() {
+    let latin = "STUVWXYZ".flatMap { letter in (0..<12).map { "\(letter)\($0)" } }
+    let cyrillic = ["АГАТА", "БАХ", "СПЛИН", "ЯБЛОКО"]
+    let artists = directory(latin + cyrillic + ["ΩMEGA"])
+    let groups = artists.groups(limits(), slots: 8)
+    XCTAssertEqual(groups.map(\.label), ["S–Z", "Ω", "А–Я"])
+    XCTAssertEqual(groups.map(\.script), [nil, "Greek", "Cyrillic"])
+    let filtered = artists.applying(.select(groups[2]))
+    XCTAssertEqual(filtered.title, "Artists · Cyrillic А–Я · 4 of 101")
+
+    // With more ranges than tiles, merging still stops at the alphabet.
+    let many = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".flatMap { letter in (0..<60).map { "\(letter)\($0)" } }
+    let russian = "АБВГДЕЖЗИК".flatMap { letter in (0..<60).map { "\(letter)\($0)" } }
+    let mixed = directory(many + russian).groups(limits(), slots: 8)
+    XCTAssertEqual(mixed.count, 8)
+    for group in mixed {
+      let scripts = Set(group.rows.map { CarPlayDirectory.scriptID($0.indexKey!) })
+      XCTAssertEqual(scripts.count, 1, group.label)
+    }
+    XCTAssertEqual(mixed.last?.script, "Cyrillic")
+
+    // More alphabets than tiles: the last tile holds the rest.
+    let starts = ["A", "Ω", "Б", "Ա", "א", "ب", "क", "ก", "가", "中"]
+    let scripts = directory(starts.flatMap { start in (0..<20).map { "\(start)\($0)" } })
+    let tiles = scripts.groups(limits(), slots: 8)
+    XCTAssertEqual(tiles.count, 8)
+    XCTAssertEqual(tiles.last?.label, "More")
+    XCTAssertEqual(tiles.last?.rows.count, 60)
+    for group in tiles.dropLast() {
+      XCTAssertEqual(Set(group.rows.map { CarPlayDirectory.scriptID($0.indexKey!) }).count, 1, group.label)
+    }
+  }
+
   func testLimitFollowsTheCarWithoutOverwritingThePreference() {
-    XCTAssertEqual(limits().options, [100, 200, 300, 400, 500])
-    XCTAssertEqual(limits(350).options, [100, 200, 300, 350])
+    XCTAssertEqual(limits().options, [50, 100, 200, 300])
+    XCTAssertEqual(limits(150).options, [50, 100, 150])
     XCTAssertEqual(limits(12).options, [12])
-    XCTAssertEqual(limits(2000).options, [100, 200, 300, 400, 500, 750, 1000])
-    limits().save(400, defaults: defaults)
-    XCTAssertEqual(limits(350).selected, 350)
-    limits(350).save(750, defaults: defaults)
-    XCTAssertEqual(limits().selected, 400)
+    XCTAssertEqual(limits(2000).options, [50, 100, 200, 300])
+    // Until chosen, the option nearest half of the car's own limit.
+    defaults.removePersistentDomain(forName: suite)
+    XCTAssertEqual(limits().selected, 200)
+    XCTAssertEqual(limits(150).selected, 50)
+    XCTAssertEqual(limits(2000).selected, 300)
     XCTAssertEqual(limits(12).selected, 12)
-    XCTAssertEqual(limits().selected, 400)
+    limits().save(300, defaults: defaults)
+    XCTAssertEqual(limits(150).selected, 150)
+    limits(150).save(500, defaults: defaults)
+    XCTAssertEqual(limits().selected, 300)
+    XCTAssertEqual(limits(12).selected, 12)
+    limits().save(50, defaults: defaults)
+    XCTAssertEqual(limits().selected, 50)
   }
 
   func testSubdivideOnlyOversizedLettersAndReturnOneLevel() {
