@@ -114,8 +114,9 @@ class _Phone extends _Output implements LocalOutput {
   Future<List<QueueEntry>?> attach(List<QueueEntry> saved) async => null;
 }
 
-UpnpDevice _description(String id, String address) => UpnpDevice.parseAll(
+UpnpDevice _description(String id, String address, {String manufacturer = ''}) => UpnpDevice.parseAll(
     '<root><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType>'
+    '<manufacturer>$manufacturer</manufacturer>'
     '<UDN>$id</UDN></device></root>', Uri.parse('http://$address/device.xml')).single;
 
 class _Library extends Fake implements MediaServer {
@@ -142,7 +143,24 @@ class _Device extends Fake implements MediaRenderer {
 // Exercise the real renderer session, including its initial zero and
 // the interval between accepting a seek and reporting the new position.
 class _PollingWiiM extends _Device implements BatchPlaylistBackend {
-  _PollingWiiM() : super(QueueStrategy.wiim);
+  _PollingWiiM([String id = 'renderer']) : super(QueueStrategy.wiim, id);
+  @override
+  UpnpDevice get device => _description(udn, '192.168.2.9', manufacturer: 'WiiM');
+  int level = 15;
+  final writes = <int>[];
+  bool nativePlaying = true;
+  final playlist = <PlaylistEntry>[];
+  @override
+  Future<VolumeRange?> volumeRange() async => (min: 0, max: 100);
+  @override
+  int? get volumeUnity => null;
+  @override
+  Future<int?> volume() async => level;
+  @override
+  Future<void> setVolume(int v) async {
+    writes.add(v);
+    level = v;
+  }
   final uploads = <List<QueueEntry>>[];
   final seeks = <Duration>[];
   Duration position = Duration.zero;
@@ -157,7 +175,7 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   @override
   Future<RendererQueue> createQueue({Duration pollInterval = const Duration(seconds: 1),
       bool followExternalWiiM = true}) async => RendererHeldQueue(this, pollInterval: const Duration(milliseconds: 100),
-          externalInputActive: () async => externalInput);
+          readInput: () async => (external: externalInput, playingVolume: nativePlaying && !externalInput ? level : null));
   @override
   bool get followExternal => false;
   @override
@@ -169,7 +187,7 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
     }
   }
   @override
-  Future<List<PlaylistEntry>> readList() async => const [];
+  Future<List<PlaylistEntry>> readList() async => playlist;
   @override
   Future<void> setQueueRepeat(QueueRepeat mode, {required bool apply, bool shuffle = false}) async {}
   @override
@@ -193,6 +211,8 @@ class _PollingWiiM extends _Device implements BatchPlaylistBackend {
   }
   @override
   Future<void> seek(Duration position) async => seeks.add(position);
+  @override
+  Future<void> play() async => transportState = TransportState.playing;
   @override
   Future<void> pause() async => transportState = TransportState.paused;
 }
@@ -223,6 +243,12 @@ class _Renderer extends _Output implements RendererOutput {
 
   final bool unreachable;
   final bool stoppedQueue;
+  @override
+  final volume = ValueNotifier<int?>(null);
+  @override
+  bool get followsVolume => renderer.strategy != QueueStrategy.wiim;
+  @override
+  void releaseVolume() {}
   @override
   bool importedQueue = false;
   @override
@@ -1183,6 +1209,118 @@ void main() {
       expect(player.lastPlayedOnRenderer, isFalse);
     });
   }
+
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    test('opening Minstrel on $platform leaves Connect alone until our track plays, including after Pause', () async {
+      debugDefaultTargetPlatformOverride = platform;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const channel = MethodChannel('org.minstrelplayer/volume');
+      const changes = MethodChannel('org.minstrelplayer/volume/changes');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final phoneWrites = <double>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'get') return 0.6;
+        if (call.method == 'set') phoneWrites.add(call.arguments as double);
+        return null;
+      });
+      messenger.setMockMethodCallHandler(changes, (_) async => null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(channel, null);
+        messenger.setMockMethodCallHandler(changes, null);
+      });
+
+      const limit = Duration(seconds: 2);
+      final device = _PollingWiiM()..externalInput = true;
+      final out = RendererOutput(device);
+      addTearDown(out.dispose);
+      Future<void> sideButtons(int level) async {
+        if (platform == TargetPlatform.iOS) {
+          await messenger.handlePlatformMessage(changes.name, changes.codec.encodeSuccessEnvelope(level / 100), null);
+        } else {
+          await player.androidSetRemoteVolume(level);
+        }
+        await pumpEventQueue();
+      }
+
+      Future<void> waitForState(bool Function(OutputState) matches) async {
+        await out.states.firstWhere(matches).timeout(limit);
+        await pumpEventQueue(); // Also deliver the platform channel callbacks.
+      }
+
+      player.restore(QueueSnapshot(outputId: out.id, entries: nativeQueue, index: 1, position: Duration.zero));
+      expect(await player.adopt(out), isTrue);
+      await pumpEventQueue();
+      expect(out.volumeLevel, 15);
+      await sideButtons(75);
+      expect(device.writes, isEmpty);
+      expect(phoneWrites, isEmpty);
+      expect(device.wifiRequests, 0);
+
+      device.nativePlaying = false;
+      await player.play();
+      await waitForState((s) => s.playing);
+      expect(device.writes, isEmpty); // A stale UPnP PLAYING alone is insufficient.
+      expect(phoneWrites, isEmpty);
+      device.nativePlaying = true;
+      await waitForState((_) => out.followsVolume);
+      expect(device.writes, isEmpty); // The speaker keeps its own level.
+      expect(phoneWrites, platform == TargetPlatform.iOS ? [0.15] : isEmpty);
+      await sideButtons(19);
+      expect(device.writes, [19]);
+      await player.pause();
+      device.level = 12;
+      await out.readVolume();
+      await waitForState((s) => s.paused);
+      expect(device.writes, [19]);
+      await player.play();
+      await waitForState((s) => s.playing);
+      expect(device.writes, [19]); // Turned down elsewhere: Play doesn't turn it back up.
+      phoneWrites.clear();
+      device.externalInput = true;
+      RendererRecovery(_Registry(), player).resumed();
+      await sideButtons(70);
+      await player.playbackState.firstWhere((s) => !s.playing).timeout(limit);
+      await pumpEventQueue();
+      expect(player.lastPlayedOnRenderer, isTrue);
+      expect(device.writes, [19]);
+      expect(phoneWrites, isEmpty);
+    });
+  }
+
+  test('reattaching to a matching playing queue is passive until a manual adjustment or Play', () async {
+    final device = _PollingWiiM();
+    for (final (i, entry) in nativeQueue.indexed) {
+      device.playlist.add(PlaylistEntry(i + 1, entry.resource.uri, entry.didl));
+    }
+    final out = RendererOutput(device);
+    addTearDown(out.dispose);
+    player.restore(QueueSnapshot(outputId: out.id, entries: nativeQueue, index: 0, position: Duration.zero));
+    expect(await player.adopt(out), isTrue);
+    expect(out.state.playing, isTrue);
+    device.position = const Duration(seconds: 5);
+    await out.states.firstWhere((s) => s.position == device.position).timeout(const Duration(seconds: 2));
+    expect(out.followsVolume, isFalse);
+    expect(device.writes, isEmpty);
+    out.setVolume(18);
+    await pumpEventQueue();
+    expect(device.writes, [18]);
+  });
+
+  test('starting playback never sets the WiiM volume, also with the control turned off', () async {
+    final device = _PollingWiiM('other')..level = 9;
+    final out = RendererOutput(device);
+    addTearDown(out.dispose);
+    addTearDown(() => RendererOutput.volumeOff.value = const {});
+    await out.load(nativeQueue, 0);
+    await out.states.firstWhere((s) => s.playing).timeout(const Duration(seconds: 2));
+    expect(device.writes, isEmpty);
+    await out.pause();
+    RendererOutput.volumeOff.value = {out.id};
+    device.level = 17;
+    await out.play();
+    await out.states.firstWhere((s) => s.playing).timeout(const Duration(seconds: 2));
+    expect(device.writes, isEmpty);
+  });
 
   for (final refused in [false, true]) {
     final when = refused ? 'after a refused switch' : 'on the first tap';

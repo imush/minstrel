@@ -104,6 +104,9 @@ class RendererStatus {
   /// The current renderer stopped answering its status polls.
   final bool connectionLost;
 
+  /// Volume sampled together with a confirmed playing occurrence.
+  final int? playingVolume;
+
   const RendererStatus({
     required this.state,
     required this.index,
@@ -111,6 +114,7 @@ class RendererStatus {
     required this.duration,
     this.detached = false,
     this.connectionLost = false,
+    this.playingVolume,
   });
 
   static const idle = RendererStatus(

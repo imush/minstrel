@@ -218,6 +218,7 @@ class RendererRecovery {
   void resumed() => unawaited(_resume());
 
   Future<void> _resume() async {
+    player.suspendWiiMVolume();
     if (_network != null) await _locate(verify: true);
     final out = _selected;
     if (_inCar || _parking || _departure != null || out == null || _retry != null || out.state.index < 0) return;

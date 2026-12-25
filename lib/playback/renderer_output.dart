@@ -117,6 +117,11 @@ class RendererOutput implements Output {
   }
 
   void _onStatus(RendererStatus s) {
+    if (s.connectionLost || s.detached || s.state == TransportState.stopped || s.state == TransportState.paused) {
+      releaseVolume();
+    } else if (s.playingVolume case final level?) {
+      _playingVolume(level);
+    }
     connectionLost.value = s.connectionLost;
     if (s.connectionLost) return;
     if (s.detached && renderer.strategy == QueueStrategy.wiim) {
@@ -177,7 +182,7 @@ class RendererOutput implements Output {
               handoffPosition();
               _pendingHandoff = handoff;
             });
-      }, handoffPosition: handoffPosition);
+      }, handoffPosition: handoffPosition, play: play);
     } on UpnpActionException catch (error) {
       if (error.action == 'PlayQueueWithIndex' && error.code != null) _pendingHandoff = null;
       rethrow;
@@ -199,13 +204,13 @@ class RendererOutput implements Output {
   }
 
   Future<void> _startAt(RendererQueue s, List<QueueEntry> entries, int index, Duration position,
-      Future<void> Function() start, {Duration Function()? handoffPosition}) async {
+      Future<void> Function() start, {Duration Function()? handoffPosition, bool play = true}) async {
     _cancelResume();
-    if (handoffPosition == null && position <= Duration.zero) return start();
-    final entry = entries[index];
-    final resume = _resume = handoffPosition == null ? (entry: entry, position: position) : null;
+    final entry = handoffPosition != null || position > Duration.zero ? entries[index] : null;
+    final resume = _resume = handoffPosition == null && entry != null ? (entry: entry, position: position) : null;
     try {
-      await start();
+      await _startPlayback(s, play && handoffPosition == null ? index : null, start, entries: entries);
+      if (entry == null) return;
       if (resume != null && _resume != resume) return;
       await _seekOncePlaying(s, entry, position, handoffPosition);
     } finally {
@@ -222,7 +227,7 @@ class RendererOutput implements Output {
         : status.state == TransportState.playing;
     try {
       if (!playing(s.current)) {
-        await s.status.firstWhere(playing).timeout(const Duration(seconds: 10));
+        await s.status.firstWhere(playing).timeout(_startTimeout);
       }
       if (!identical(s, _session) || (resume != null && _resume != resume)) return;
       final target = handoffPosition?.call() ?? position;
@@ -312,9 +317,13 @@ class RendererOutput implements Output {
   }
 
   @override
-  Future<void> play() async => (await _ensureSession()).play();
+  Future<void> play() async {
+    final s = await _ensureSession();
+    await _startPlayback(s, s.index, s.play);
+  }
   @override
   Future<void> pause() async {
+    releaseVolume();
     final s = _session;
     if (s == null) return;
     await s.pause();
@@ -325,6 +334,7 @@ class RendererOutput implements Output {
   }
   @override
   Future<void> stop() async {
+    releaseVolume();
     _cancelResume();
     await _session?.stop();
   }
@@ -338,6 +348,7 @@ class RendererOutput implements Output {
   }
 
   Future<void> _releaseSession({required bool stop}) async {
+    releaseVolume();
     final s = _session;
     _cancelResume();
     _session = null;
@@ -360,7 +371,49 @@ class RendererOutput implements Output {
   @override
   Future<void> skipTo(int index) async {
     _cancelResume();
-    await _session?.skipTo(index);
+    final s = _session;
+    if (s != null) await _startPlayback(s, index, () => s.skipTo(index));
+  }
+
+  // Only an explicit start can arm a restore. Discovery, attachment and
+  // passive status updates must never claim another player's volume.
+  static const _startTimeout = Duration(seconds: 10);
+  ({QueueEntry entry, DateTime until})? _volumeStart;
+  bool _ownsVolume = false;
+  int _volumeRequest = 0;
+
+  late final bool _wiim = renderer.device.isWiiM;
+  bool get followsVolume => !_wiim || (_ownsVolume && _heldQueue?.current.playingVolume != null &&
+      !connectionLost.value && !_volumeOff);
+
+  void releaseVolume() {
+    if (_ownsVolume) _volumeToSend = null;
+    _volumeRequest++;
+    _volumeStart = null;
+    _ownsVolume = false;
+  }
+
+  Future<void> _startPlayback(RendererQueue s, int? index, Future<void> Function() start, {List<QueueEntry>? entries}) async {
+    if (s is! RendererHeldQueue || s.externalInputActive == null || !_wiim) return start();
+    releaseVolume();
+    if (index == null || index < 0 || _volumeOff) return start();
+    final entry = (entries ?? s.queue).elementAtOrNull(index);
+    final request = _volumeRequest;
+    await start();
+    if (entry != null && request == _volumeRequest && identical(_session, s) && !_volumeOff) {
+      _volumeStart = (entry: entry, until: DateTime.now().add(_startTimeout));
+    }
+  }
+
+  void _playingVolume(int level) {
+    if (_volumeOff || volume.value == null || _sendingVolume || level < _range.min || level > _range.max) return;
+    if (_volumeStart case final start?) {
+      _volumeStart = null;
+      if (DateTime.now().isAfter(start.until) || _heldQueue?.isPlaying(start.entry) != true) return;
+      _ownsVolume = true;
+    }
+    // The speaker's level stays the speaker's: show it, never set it back.
+    if (_ownsVolume) _showVolume(level);
   }
 
   /// Renderers whose volume control the user turned off, by UDN: their
@@ -372,6 +425,7 @@ class RendererOutput implements Output {
 
   void _volumeOffChanged() {
     if (_volumeOff) {
+      releaseVolume();
       volume.value = null;
       _level = null;
     } else if (volume.value == null) {
@@ -433,7 +487,9 @@ class RendererOutput implements Output {
   }
 
   Future<void> readVolume() async {
-    if (_volumeOff) return;
+    // While playing, use the level sampled with the track. A separate
+    // rendering-control read could already belong to a different source.
+    if (_volumeOff || _ownsVolume) return;
     final changes = _volumeChanges;
     try {
       final declared = await renderer.volumeRange();
@@ -448,13 +504,16 @@ class RendererOutput implements Output {
       }
       final v = await renderer.volume();
       // A change being sent is newer than what the renderer reports.
-      if (v == null || _sendingVolume || _volumeOff || changes != _volumeChanges) return;
-      final level = v.clamp(range.min, range.max);
-      _level = level;
-      volume.value = _percentOf(level);
+      if (v == null || _sendingVolume || _volumeOff || _ownsVolume || changes != _volumeChanges) return;
+      _showVolume(v.clamp(range.min, range.max));
     } on Object {
       // No volume control; the slider stays hidden.
     }
+  }
+
+  void _showVolume(int level) {
+    _level = level;
+    volume.value = _percentOf(level);
   }
 
   /// Sets the volume, 0 to 100 of the renderer's range. While one request
@@ -468,6 +527,8 @@ class RendererOutput implements Output {
 
   void _apply(int percent, int level) {
     if (volume.value == null || _volumeOff) return;
+    _volumeRequest++;
+    _volumeStart = null;
     _volumeChanges++;
     volume.value = percent;
     if (level == _level) return;

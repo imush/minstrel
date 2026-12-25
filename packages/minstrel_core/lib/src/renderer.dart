@@ -178,7 +178,7 @@ class MediaRenderer {
         final support = _wiimSupport ??= await backend.supported();
         if (support.supported) {
           return RendererHeldQueue(backend, pollInterval: pollInterval, nativeShuffle: support.shuffle,
-              externalInputActive: !followExternalWiiM && device.isWiiM ? () => hasWiimExternalInput(device) : null);
+              readInput: !followExternalWiiM && device.isWiiM ? () => readWiimInput(device) : null);
         }
         continue plain;
       plain:

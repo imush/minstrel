@@ -105,6 +105,7 @@ class RendererHeldQueue implements RendererQueue {
   final Duration pollInterval;
   final bool nativeShuffle;
   final Future<bool> Function()? externalInputActive;
+  final Future<({bool external, int? playingVolume})> Function()? _readInput;
   bool _shuffle = false;
   bool _changingOrder = false;
   bool _needsOrder = false;
@@ -143,7 +144,10 @@ class RendererHeldQueue implements RendererQueue {
 
   RendererHeldQueue(this.backend,
       {this.pollInterval = const Duration(seconds: 1), this.maxLoaded = 1000, this.nativeShuffle = false,
-      this.externalInputActive});
+      Future<bool> Function()? externalInputActive,
+      Future<({bool external, int? playingVolume})> Function()? readInput})
+      : _readInput = readInput,
+        externalInputActive = readInput == null ? externalInputActive : (() async => (await readInput()).external);
 
   @override
   Stream<RendererStatus> get status => _status.stream;
@@ -583,13 +587,15 @@ class RendererHeldQueue implements RendererQueue {
     if (_polling || _changingOrder) return;
     _polling = true;
     try {
-      // CurrentQueue, URI and PLAYING may all survive a switch to TV.
+      // CurrentQueue, URI and PLAYING may all survive a switch to TV or Connect.
       // Leave that input alone, including its clock and repeat behaviour.
+      int? playingVolume;
       if (externalInputActive case final check?) {
         final before = _moves;
-        final away = await check();
+        final input = _readInput == null ? (external: await check(), playingVolume: null) : await _readInput();
+        playingVolume = input.playingVolume;
         if (before != _moves || _status.isClosed) return;
-        if (away) {
+        if (input.external) {
           // A fresh Play may still be switching the speaker back to Wi-Fi.
           if (_last.state == TransportState.transitioning) {
             _unconfirmedPoll();
@@ -659,6 +665,7 @@ class RendererHeldQueue implements RendererQueue {
         index: _index,
         position: p.position,
         duration: p.duration ?? (_index >= 0 ? _queue[_index].item.duration : null),
+        playingVolume: _playingEntry == null ? null : playingVolume,
         detached: detached,
       ));
       if (!detached && (at >= 0 || backend is! BatchPlaylistBackend) && ended) {

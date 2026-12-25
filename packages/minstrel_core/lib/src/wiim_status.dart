@@ -11,17 +11,24 @@ Future<bool> readWiimFixedVolume(UpnpDevice device) async {
   return status?['volume_control'] == '1';
 }
 
-/// Only a known physical input or Bluetooth overrides the UPnP clock.
-/// Idle, network services and missing or unfamiliar modes prove nothing.
-Future<bool> hasWiimExternalInput(UpnpDevice device) async {
+/// A Connect session can leave the old UPnP queue and clock intact.
+/// Only the native playlist can supply a volume for our playing track.
+Future<({bool external, int? playingVolume})> readWiimInput(UpnpDevice device) async {
   final player = await _readStatus(device, 'getPlayerStatus');
-  if (player == null || player['error'] != null || player['status'] == 'Failed') return false;
+  if (player == null || player['error'] != null || player['status'] == 'Failed') {
+    return (external: false, playingVolume: null);
+  }
   const inputs = {
     '11', '16', // Local media
     '40', '41', '42', '43', '44', '45', '47', // Analog, Bluetooth and digital inputs
     '49', '51', '54', '58', // HDMI, USB DAC, phono and ARC
   };
-  return inputs.contains(player['mode']?.toString());
+  final mode = player['mode']?.toString();
+  final status = player['status'];
+  const services = {'1', '31', '32'}; // AirPlay, Spotify Connect, TIDAL Connect
+  final external = inputs.contains(mode) || (services.contains(mode) && (status == 'play' || status == 'pause'));
+  final level = mode == '10' && status == 'play' ? int.tryParse('${player['vol']}') : null;
+  return (external: external, playingVolume: level != null && level >= 0 && level <= 100 ? level : null);
 }
 
 /// The switch replies with plain text. The next polls confirm the source

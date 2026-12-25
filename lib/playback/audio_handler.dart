@@ -1140,7 +1140,6 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
       }
       if (state.detachedIndex case final index? when index >= 0 && index < _entries.length) {
         _parkRenderer(index, state.position);
-        _followVolume();
         saveNow();
       }
       _publish(state);
@@ -1150,23 +1149,40 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   VoidCallback? _unfollowVolume;
+  Output? _volumeTarget;
+
+  Output? get _volumeOutput {
+    final out = _output;
+    if (out is RendererOutput && !out.followsVolume) return null;
+    return lastPlayedOnRenderer ? localOutput : out;
+  }
+
+  /// Silence the old bridge before discovery can yield to phone volume events.
+  void suspendWiiMVolume() {
+    if (_output case final RendererOutput out when _isWiiM(out)) {
+      out.releaseVolume();
+      _followVolume();
+    }
+  }
 
   /// While a renderer plays, the side buttons change its volume, not the
   /// phone's.
   void _followVolume() {
+    final target = _volumeOutput;
+    if (identical(target, _volumeTarget)) return;
+    _volumeTarget = target;
     _unfollowVolume?.call();
     _unfollowVolume = null;
-    final target = lastPlayedOnRenderer ? localOutput : _output;
-    if (Platform.isIOS) {
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
       unawaited(_followVolumeIos(target));
-    } else if (Platform.isAndroid) {
+    } else if (defaultTargetPlatform == TargetPlatform.android) {
       _followVolumeAndroid(target);
     }
   }
 
   /// Android has a remote volume for this: the system's volume panel and
   /// the side buttons then show and change the renderer's volume.
-  void _followVolumeAndroid(Output out) {
+  void _followVolumeAndroid(Output? out) {
     if (out is! RendererOutput) {
       androidPlaybackInfo.add(LocalAndroidPlaybackInfo());
       return;
@@ -1194,15 +1210,15 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
   /// passes it on; changes on the renderer's side move it back. All the
   /// phone plays then is silence (see [KeepAlive]), so its own level
   /// doesn't matter.
-  Future<void> _followVolumeIos(Output out) async {
+  Future<void> _followVolumeIos(Output? out) async {
     if (out is! RendererOutput) {
       final v = _phoneVolume;
       _phoneVolume = null;
-      if (v != null) await SystemVolume.set(v);
+      if (out != null && v != null) await SystemVolume.set(v);
       return;
     }
     final previous = _phoneVolume ?? await SystemVolume.get();
-    if (_output != out || lastPlayedOnRenderer) return;
+    if (_volumeOutput != out || _unfollowVolume != null) return;
     _phoneVolume ??= previous;
     var fromPhone = false;
     // What Minstrel last set the phone to. iOS reports that back as a
@@ -1213,13 +1229,14 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     var pushedAt = DateTime(0);
     void toPhone() {
       final v = out.volume.value;
-      if (v == null || fromPhone) return;
+      if (v == null || fromPhone || _volumeOutput != out) return;
       pushed = out.toSlider(v);
       pushedAt = DateTime.now();
       unawaited(SystemVolume.set(pushed!));
     }
 
     final sub = SystemVolume.changes.listen((v) {
+      if (_volumeOutput != out) return;
       final echo = pushed;
       if (echo != null &&
           (v - echo).abs() <= 1 / 32 &&
@@ -1241,12 +1258,12 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> androidSetRemoteVolume(int volumeIndex) async {
-    if (_output case final RendererOutput out when !lastPlayedOnRenderer) out.setVolume(volumeIndex);
+    if (_volumeOutput case final RendererOutput out) out.setVolume(volumeIndex);
   }
 
   @override
   Future<void> androidAdjustRemoteVolume(AndroidVolumeDirection direction) async {
-    if (_output case final RendererOutput out when !lastPlayedOnRenderer) out.stepVolume(direction.index);
+    if (_volumeOutput case final RendererOutput out) out.stepVolume(direction.index);
   }
 
   /// [at] publishes a queue position the output hasn't reached yet, for a
@@ -1256,8 +1273,8 @@ class MinstrelAudioHandler extends BaseAudioHandler with SeekHandler {
     final out = _output;
     if (_lastPlayedOn == out.id && (s.index >= 0 || _stagedFor == null)) {
       _lastPlayedOn = null;
-      _followVolume();
     }
+    _followVolume();
     final parked = lastPlayedOnRenderer;
     final active = s.playing || s.buffering;
     final remote = _keepAlive != null && out is RendererOutput && s.error == null && s.index >= 0;

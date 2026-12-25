@@ -1196,6 +1196,26 @@ void main() {
       expect(q.queue, album);
     });
 
+    test('TIDAL Connect takes precedence over a stale playing queue and cannot supply its volume', () async {
+      renderer = wiimAt(wiimHost);
+      var reply = '{"mode":"10","status":"play","vol":"23"}';
+      await withWiimServer((request) {
+        expect(request.uri.queryParameters['command'], 'getPlayerStatus');
+        request.response.write(reply);
+      }, () async {
+        final album = [entry(1), entry(2)];
+        final q = await playOwnedQueue(album);
+        expect(q.current.playingVolume, 23);
+        list.calls.clear();
+        reply = '{"mode":32,"status":"play","vol":15}';
+        final last = await q.status.firstWhere((s) => s.detached).timeout(const Duration(seconds: 2));
+        expect(last.playingVolume, isNull);
+        expect(list.state, 'Playing');
+        expect(await (await connect(followExternal: false)).attach(album), isFalse);
+        expect(list.calls, everyElement(isIn(reads)));
+      });
+    });
+
     test('a physical input overrides a still playing CurrentQueue only for our own session', () async {
       renderer = wiimAt(wiimHost);
       var reply = '{"mode":"10"}';
