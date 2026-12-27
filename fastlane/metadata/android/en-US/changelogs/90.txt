@@ -1,0 +1,2 @@
+WiiM: opening Minstrel while TIDAL Connect, Spotify Connect or AirPlay plays no longer changes the volume.
+Tablets: the larger mini player is the default, also after opening in split screen.
