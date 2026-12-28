@@ -1,0 +1,2 @@
+Offline music: FLAC and Ogg tracks are checked before they are kept, so a damaged download no longer plays with noise later.
+An interrupted download never mixes in a newer version of the file.

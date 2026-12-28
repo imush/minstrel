@@ -59,6 +59,11 @@
   </div>
 
   <div class="tab-panel" id="app" role="tabpanel">
+    <h3 id="app-1-2-60-91">1.2.60 (91) <span class="date">2026-12-27</span></h3>
+    <ul>
+      <li>Offline music: every FLAC and Ogg (Opus, Vorbis) track saved to the phone is checked frame by frame before it is kept. A copy that arrived damaged is not kept, so it can't play with noise or dropouts later. The track still plays by streaming, and is saved again on a later download.</li>
+      <li>Offline music: a download that was interrupted never continues with bytes from a newer version of the file, for example after the album was retagged on the server.</li>
+    </ul>
     <h3 id="app-1-2-59-90">1.2.59 (90) <span class="date">2026-12-26</span></h3>
     <ul>
       <li>WiiM: opening Minstrel while TIDAL Connect, Spotify Connect or AirPlay plays on the same player no longer changes its volume. The volume buttons control the WiiM only once your own track is playing. Thanks to Manfred.</li>
