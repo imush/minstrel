@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:minstrel_core/minstrel_core.dart';
 
 import 'cache_store.dart';
+import 'audio_check.dart';
 import 'progressive_download.dart';
 
 /// A track the cache would like to hold, remembered until there is a chance
@@ -107,7 +109,15 @@ class CacheFetcher extends ChangeNotifier {
   /// worth of listening; past that the oldest wish is not worth keeping.
   static const maxWanted = 300;
 
-  CacheFetcher(this.store, this.proxy, {this.keepArtwork, this.directoryFor, this.onFreeConnection, this.download});
+  /// Finds damage in a finished download that came without a checksum.
+  /// Replaceable in tests; by default checks FLAC and Ogg off the UI isolate.
+  final Future<AudioProblem?> Function(String path) checkFile;
+
+  CacheFetcher(this.store, this.proxy,
+      {this.keepArtwork, this.directoryFor, this.onFreeConnection, this.download, Future<AudioProblem?> Function(String path)? checkFile})
+      : checkFile = checkFile ?? _checkAudio;
+
+  static Future<AudioProblem?> _checkAudio(String path) => Isolate.run(() => AudioCheck.file(path));
 
   final List<WantedTrack> _wanted = [];
   final _deferred = <String, Timer>{};
@@ -115,12 +125,18 @@ class CacheFetcher extends ChangeNotifier {
 
   bool _exhausted(String? key) => (_failures[key] ?? 0) >= ProgressiveDownload.failureLimit;
   bool blocked(QueueEntry entry) => _exhausted(CacheStore.keyFor(entry.resource.uri));
-  bool _waiting(String key) => _deferred.containsKey(key) || _exhausted(key);
+  /// Downloads that arrived damaged. Unlike [_failures] this never blocks
+  /// playback: after two damaged copies the track just streams, uncached.
+  final _damaged = <String, int>{};
+  static const damagedLimit = 2;
+  bool _unkeepable(String? key) => (_damaged[key] ?? 0) >= damagedLimit;
+  bool _waiting(String key) => _deferred.containsKey(key) || _exhausted(key) || _unkeepable(key);
 
   /// Only a new user request can retry a repeatedly invalid resource.
   void retry(QueueEntry entry) {
     final key = CacheStore.keyFor(entry.resource.uri);
     if (_exhausted(key)) _failures.remove(key);
+    _damaged.remove(key);
   }
 
   final _missing = <(Uri, String?, String)>{};
@@ -519,6 +535,7 @@ class CacheFetcher extends ChangeNotifier {
     final key = CacheStore.keyFor(r.uri);
     if (key == null || _closed || !store.enabled || store.budget <= 0) return null;
     if (isMissing(entry) || blocked(entry)) throw const HttpException('Track unavailable');
+    if (_unkeepable(key)) return null;
     final want = WantedTrack.fromItem(key, r, entry.item);
     var active = _downloads[key];
     if (active != null && active.owner != want.owner) active = null;
@@ -652,6 +669,24 @@ class CacheFetcher extends ChangeNotifier {
         transfer.cancel();
         return false;
       }
+      // A server checksum was already verified. Without one, check what
+      // the format itself can tell before keeping the copy for offline.
+      if (part.digest == null) {
+        AudioProblem? problem;
+        try {
+          problem = await checkFile(tmp.path);
+        } on FileSystemException {
+          problem = null; // adoption reports storage trouble itself
+        }
+        if (transfer.cancelled || _closed) return false;
+        if (problem != null) {
+          debugPrint('Cache: not keeping ${want.resource.uri}: $problem');
+          _damaged.update(want.key, (count) => count + 1, ifAbsent: () => 1);
+          transfer.cancel();
+          if (store.partial(want.key) == part) await store.remove(want.key, partialOnly: true);
+          return false;
+        }
+      }
       final resource = _converted(want.resource, transfer.profile);
       final kept = await store.adopt(tmp,
           key: want.key, resource: resource, didl: want.didl,
@@ -763,6 +798,7 @@ class CacheFetcher extends ChangeNotifier {
     }
     _missing.clear();
     _failures.clear();
+    _damaged.clear();
     _deferred.clear();
     preload(const []);
     for (final transfer in _downloads.values) {

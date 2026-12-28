@@ -337,7 +337,10 @@ class ProgressiveDownload {
     // A transcoder may forward validators for the original FLAC. They
     // cannot identify the converted bytes sent to the decoder.
     final digest = encoding == null ? RepresentationDigest.read(headers)?.toString() : null;
-    if (_ready.isCompleted && (encoding != profile || type != mimeType ||
+    final modified = encoding == null ? headers.value(HttpHeaders.lastModifiedHeader) : null;
+    // A missing date proves nothing; a different one means a new file.
+    final redated = part.modified != null && modified != null && part.modified != modified;
+    if (_ready.isCompleted && (encoding != profile || type != mimeType || redated ||
         (part.tag != null && part.tag != tag) || (part.digest != null && part.digest != digest))) {
       changed = true;
       return false;
@@ -367,6 +370,7 @@ class ProgressiveDownload {
     if (!_ready.isCompleted) {
       part.tag = encoding == null ? tag : null;
       part.digest = digest;
+      part.modified = modified;
     }
     part.profile = encoding;
     part.mimeType = type;

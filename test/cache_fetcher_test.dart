@@ -5,12 +5,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:minstrel/cache/cache_fetcher.dart';
 import 'package:minstrel/cache/cache_store.dart';
 import 'package:minstrel/cache/device_storage.dart';
+import 'package:minstrel/cache/audio_check.dart';
 import 'package:minstrel/cache/progressive_download.dart';
 import 'package:minstrel/playback/queued_audio_source.dart';
 import 'package:minstrel_core/minstrel_core.dart';
@@ -742,6 +744,91 @@ void main() {
       expect(requests, [null, ...List.filled(5, 'bytes=3-')]);
       expect(await store.fileOf(store.entries.single).readAsBytes(), [1, 2, 3, 4, 5, 6]);
     }, timeout: const Timeout(Duration(seconds: 45)));
+
+    test('a resumed download refuses bytes from a file with a new date', () async {
+      final requests = <String?>[];
+      server.listen((request) async {
+        requests.add(request.headers.value('range'));
+        final response = request.response;
+        response.headers.set('etag', '"same"');
+        if (requests.length == 1) {
+          response.headers.set('last-modified', 'Mon, 14 Dec 2026 10:00:00 GMT');
+          (await prefixSocket(response)).destroy();
+          return;
+        }
+        response.headers.set('last-modified', 'Mon, 21 Dec 2026 04:17:03 GMT');
+        if (requests.length == 2) return tail(response);
+        response.add([7, 8, 9, 10, 11, 12]);
+        await response.close();
+      });
+      fetcher.preload([track]);
+      await fetcher.pump();
+      expect(requests.take(2), [null, 'bytes=3-']);
+      final key = CacheStore.keyFor(track.resource.uri)!;
+      expect(store.entry(key), isNull);
+      fetcher.current(track);
+      final transfer = (await fetcher.open(track))!;
+      expect(await transfer.kept, isTrue);
+      expect(await store.fileOf(store.entry(key)!).readAsBytes(), [7, 8, 9, 10, 11, 12]);
+    });
+
+    test('a download that fails its format check is logged and not kept', () async {
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        request.response.add([1, 2, 3]);
+        await request.response.close();
+      });
+      final checked = <String>[];
+      fetcher = CacheFetcher(store, proxy, checkFile: (path) async {
+        checked.add(path);
+        return checked.length == 1 ? const AudioProblem(2, Duration(seconds: 3), 'Frame fails its checksum') : null;
+      })..allowPreload = true;
+      final key = CacheStore.keyFor(track.resource.uri)!;
+      final logged = <String?>[];
+      final print = debugPrint;
+      debugPrint = (message, {wrapWidth}) => logged.add(message);
+      try {
+        fetcher.preload([track]);
+        await fetcher.pump();
+      } finally {
+        debugPrint = print;
+      }
+      expect(store.entry(key), isNull);
+      expect(store.partial(key), isNull);
+      expect(File(checked.single).existsSync(), isFalse);
+      expect(logged.single, contains('Frame fails its checksum at byte 2 (0:03)'));
+      fetcher.current(track);
+      final transfer = (await fetcher.open(track))!;
+      expect(await transfer.kept, isTrue);
+      expect(requests, 2);
+      expect(await store.fileOf(store.entry(key)!).readAsBytes(), [1, 2, 3]);
+    });
+
+    test('a track that keeps arriving damaged streams uncached and stays playable', () async {
+      var requests = 0;
+      server.listen((request) async {
+        requests++;
+        request.response.add([1, 2, 3]);
+        await request.response.close();
+      });
+      fetcher = CacheFetcher(store, proxy,
+          checkFile: (_) async => const AudioProblem(0, null, 'Frame fails its checksum'))..allowPreload = true;
+      fetcher.current(track);
+      final key = CacheStore.keyFor(track.resource.uri)!;
+      for (var i = 0; i < CacheFetcher.damagedLimit; i++) {
+        final transfer = (await fetcher.open(track))!;
+        expect(await transfer.kept, isFalse);
+      }
+      expect(await fetcher.open(track), isNull);
+      expect(fetcher.blocked(track), isFalse);
+      fetcher.preload([track]);
+      await fetcher.pump();
+      expect(requests, CacheFetcher.damagedLimit);
+      expect(store.entry(key), isNull);
+      fetcher.retry(track);
+      expect(await fetcher.open(track), isNotNull);
+    });
 
     test('a refused range falls back to one checked full transfer through the cache', () async {
       final requests = <String?>[];

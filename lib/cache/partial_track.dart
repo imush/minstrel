@@ -11,6 +11,9 @@ class PartialTrack {
   int? length;
   String? tag;
   String? digest;
+  /// The server's Last-Modified for the bytes written so far. Not used to
+  /// resume, only to refuse joining bytes from two versions of a file.
+  String? modified;
   bool get canResume => profile == null && (tag != null || digest != null);
   String? owner;
   String? profile;
@@ -58,6 +61,7 @@ class PartialTrack {
     },
     if (tag != null) 'tag': tag,
     if (digest != null) 'digest': digest,
+    if (modified != null) 'modified': modified,
     if (owner != null) 'owner': owner,
     if (profile != null) 'profile': profile,
     if (mimeType != null) 'mime': mimeType,
@@ -77,12 +81,14 @@ class PartialTrack {
       ..length = length as int?
       ..tag = row['tag'] as String?
       ..digest = row['digest'] as String?
+      ..modified = row['modified'] as String?
       ..owner = row['owner'] as String?
       ..profile = row['profile'] as String?
       ..mimeType = row['mime'] as String?;
     if (part.profile != null) {
       part.tag = null;
       part.digest = null;
+      part.modified = null;
     }
     if (row.containsKey('ranges') || row.containsKey('writingFrom')) {
       final from = row['writingFrom'];
