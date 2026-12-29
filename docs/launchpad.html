@@ -198,6 +198,7 @@ pw useradd launchpad -d /nonexistent -s /usr/sbin/nologin
 sysrc launchpad_enable=YES
 service launchpad start
 cat /var/log/launchpad.log          # shows the console's setup link</code></pre>
+  <p>To rotate the log, copy <a href="https://raw.githubusercontent.com/imush/minstrel-launchpad/main/contrib/freebsd/newsyslog.conf"><code>contrib/freebsd/newsyslog.conf</code></a> to <code>/usr/local/etc/newsyslog.conf.d/launchpad.conf</code>. It keeps a week of logs, one file a day. Use the current <code>contrib/freebsd/launchpad</code> with it: older copies don't reopen the log after rotation.</p>
 
   <h3 id="desktop">macOS or Windows</h3>
   <p>Fine on a computer that already runs your media server and stays on. Run <code>minstrel-launchpad serve</code>, at login or as a service.</p>
