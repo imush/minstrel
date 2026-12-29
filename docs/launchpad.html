@@ -133,16 +133,6 @@ docker logs launchpad          # shows the console's setup link</code></pre>
     &rarr; <em>Terminal</em> &rarr; <em>Create</em>, type
     <code>minstrel-launchpad console</code>, and open the link it prints.</p>
 
-  <h3 id="nas">QNAP and other NAS boxes</h3>
-  <p>The same file as for <a href="#synology">Synology</a> works on any NAS
-    that lets you paste one: QNAP's
-    Container Station, Asustor, TerraMaster, UGREEN, OpenMediaVault, TrueNAS
-    SCALE's custom app. Use a full path for the volume there, such as
-    <code>/share/Container/launchpad:/data</code>. Menus differ by vendor and version, but two things do
-    not: <strong>host networking must be on</strong>, or no media servers are
-    found, and <strong>the left-hand side of the volume must be a real share
-    on your NAS</strong>.</p>
-
   <h3 id="unraid">unRAID</h3>
   <p>In the <em>Apps</em> tab, search for <strong>minstrel</strong> and install
     the launchpad. The template fills in host networking and the data path
@@ -164,6 +154,16 @@ docker logs launchpad          # shows the console's setup link</code></pre>
   </ul>
   <p>You can change them in the app's settings. Open the app's logs for the
     setup link. TrueNAS offers each new release as an update.</p>
+
+  <h3 id="nas">QNAP and other NAS boxes</h3>
+  <p>The same file as for <a href="#synology">Synology</a> works on any NAS
+    that lets you paste one: QNAP's
+    Container Station, Asustor, TerraMaster, UGREEN, OpenMediaVault, TrueNAS
+    SCALE's custom app. Use a full path for the volume there, such as
+    <code>/share/Container/launchpad:/data</code>. Menus differ by vendor and version, but two things do
+    not: <strong>host networking must be on</strong>, or no media servers are
+    found, and <strong>the left-hand side of the volume must be a real share
+    on your NAS</strong>.</p>
 
   <h2 id="binaries">Binaries</h2>
   <p>One static program with no dependencies, for Linux, FreeBSD, macOS and
