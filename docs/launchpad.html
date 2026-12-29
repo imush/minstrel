@@ -83,30 +83,65 @@ docker logs launchpad          # shows the console's setup link</code></pre>
     container gets a fresh empty one, and every paired device silently stops
     working.</p>
 
-  <h3 id="nas">Synology, QNAP and other NAS boxes</h3>
-  <p>On Synology: open Container Manager (DSM 7.2 and later, on models that
-    support it) &rarr; <em>Project</em> &rarr; <em>Create</em>. Name it
-    <code>launchpad</code>, choose <em>Create docker-compose.yml</em> and
-    paste:</p>
+  <h3 id="synology">Synology (Container Manager)</h3>
+  <p>Container Manager needs DSM 7.2 or later on a model that supports it:
+    most plus-series and x86 models, and some ARM ones. The j-series and other
+    value models can't run it. On those, use a Raspberry Pi or any always-on
+    computer on the same network.</p>
+  <ol>
+    <li>In <em>Package Center</em>, install <strong>Container Manager</strong>
+      if it isn't installed. This also creates the shared folder
+      <code>docker</code>.</li>
+    <li>In <em>File Station</em>, open <code>docker</code> and create a folder
+      named <code>launchpad</code>. It has to exist before the next step, or
+      Container Manager stops with &ldquo;bind source path does not
+      exist&rdquo;.</li>
+    <li>In <em>Container Manager</em>, open <em>Project</em> &rarr;
+      <em>Create</em>. Name it <code>launchpad</code>, set <em>Path</em> to
+      <code>/docker/launchpad</code>, and for <em>Source</em> choose
+      <em>Create docker-compose.yml</em>. Paste:
   <pre><code>services:
   launchpad:
     image: imush/minstrel-launchpad:latest
     container_name: launchpad
     network_mode: host
     volumes:
-      - /volume1/docker/launchpad:/data
+      - ./data:/data
     restart: unless-stopped</code></pre>
-  <p>Then open the container's <em>Log</em> tab for the setup link. The
-    j-series and other value models cannot run Container Manager at all. On
-    those, use a Raspberry Pi or any always-on computer on the same network.</p>
-  <p>The same file works on any NAS that lets you paste one: QNAP's
+      Skip the web portal (Web Station) step if it's offered, then choose
+      <em>Done</em>. Container Manager downloads the image and starts it.</li>
+    <li>Open <em>Container</em> &rarr; <code>launchpad</code> &rarr;
+      <em>Log</em>. Near the top it says &ldquo;To set up the launchpad, open
+      this link&rdquo;, followed by a link to port 7444. Open it in a browser on
+      your home network within the hour, and carry on with
+      <a href="#console">Open the console</a>. If the link's address isn't
+      your NAS's, keep the rest of the link and put the NAS's address in
+      front.</li>
+  </ol>
+  <p><strong>If DSM's firewall is on</strong> (<em>Control Panel</em> &rarr;
+    <em>Security</em> &rarr; <em>Firewall</em>), allow TCP ports 7443, 7444
+    and 7445 from your home network, or the console and the app can't reach
+    the launchpad.</p>
+  <p><strong>To update</strong>, open <em>Project</em> &rarr;
+    <code>launchpad</code> &rarr; <em>Action</em> &rarr; <em>Stop</em>, then
+    <em>Action</em> &rarr; <em>Build</em>, which downloads the newest image and
+    starts it again. Paired devices and settings are kept in
+    <code>docker/launchpad/data</code>.</p>
+  <p><strong>Setup link expired before you used it?</strong> Restart the
+    project and take the new one from the log. <strong>Forgot the console
+    password?</strong> Open <em>Container</em> &rarr; <code>launchpad</code>
+    &rarr; <em>Terminal</em> &rarr; <em>Create</em>, type
+    <code>minstrel-launchpad console</code>, and open the link it prints.</p>
+
+  <h3 id="nas">QNAP and other NAS boxes</h3>
+  <p>The same file as for <a href="#synology">Synology</a> works on any NAS
+    that lets you paste one: QNAP's
     Container Station, Asustor, TerraMaster, UGREEN, OpenMediaVault, TrueNAS
-    SCALE's custom app. Menus differ by vendor and version, but two things do
+    SCALE's custom app. Use a full path for the volume there, such as
+    <code>/share/Container/launchpad:/data</code>. Menus differ by vendor and version, but two things do
     not: <strong>host networking must be on</strong>, or no media servers are
     found, and <strong>the left-hand side of the volume must be a real share
-    on your NAS</strong>. Only that path changes:
-    <code>/volume1/docker/…</code> on Synology and <code>/share/Container/…</code>
-    on QNAP.</p>
+    on your NAS</strong>.</p>
 
   <h3 id="unraid">unRAID</h3>
   <p>In the <em>Apps</em> tab, search for <strong>minstrel</strong> and install
@@ -378,7 +413,7 @@ brew install ffmpeg          # macOS</code></pre>
     <li><strong>No media servers on the console</strong>: the launchpad isn't on the same network segment as the server, or multicast is blocked. In Docker use <code>--network host</code>, and in a jail or VM use bridged networking. Or add the server's description URL by hand.</li>
     <li><strong>A Subsonic account doesn't show in the app</strong>: check its state on the console, and that the device is ticked for it (or the account is open to everyone).</li>
     <li><strong>The app's compressed quality makes no difference</strong>: the launchpad has no ffmpeg, so it sends the originals. The console's <strong>Compression</strong> card says whether it found one. See <a href="#ffmpeg">ffmpeg, for compression</a>.</li>
-    <li><strong>Forgot the console password</strong>: run <code>minstrel-launchpad console</code> on the launchpad, as the user it runs as, for a new setup link. Add <code>-data</code> with its data directory if you set one, such as <code>-data /var/db/launchpad</code> in a FreeBSD jail. In Docker: <code>docker exec launchpad /minstrel-launchpad console</code>.</li>
+    <li><strong>Forgot the console password</strong>: run <code>minstrel-launchpad console</code> on the launchpad, as the user it runs as, for a new setup link. Add <code>-data</code> with its data directory if you set one, such as <code>-data /var/db/launchpad</code> in a FreeBSD jail. In Docker: <code>docker exec launchpad minstrel-launchpad console</code>.</li>
   </ul>
   <p>More detail, all options and the API are in the <a href="https://github.com/imush/minstrel-launchpad#readme">README</a>. Questions: <a href="https://github.com/imush/minstrel/discussions">Discussions</a>. A definite bug: <a href="https://github.com/imush/minstrel-launchpad/issues">GitHub issues</a>. Anything private: <a href="mailto:support@minstrelplayer.org">support@minstrelplayer.org</a>.</p>
 </main>
